@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Run test cases. They live in the project (workspace/code/tests) and are pushed with it.
+#   scripts/run-tests.sh [unit|api|e2e|smoke|all] [--target dev|staging|live] [--url https://...] [--headed]
+#   unit   the project's own unit tests (UNIT_TEST_CMD)
+#   api    API tests (Playwright request client)
+#   e2e    browser tests in Chromium + Firefox
+#   smoke  read-only browser tests tagged @smoke (the only suite allowed against live)
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+require_project
+
+SUITE="all"; TARGET="dev"; HEADED=""; URL_OVERRIDE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    unit|api|e2e|smoke|all) SUITE="$1"; shift ;;
+    --target) TARGET="$2"; shift 2 ;;
+    --url) URL_OVERRIDE="$2"; shift 2 ;;
+    --headed) HEADED="--headed"; shift ;;
+    *) die "usage: scripts/run-tests.sh [unit|api|e2e|smoke|all] [--target dev|staging|live] [--url https://...] [--headed]" ;;
+  esac
+done
+[ "$TARGET" = live ] && [ "$SUITE" != smoke ] && die "On live only the read-only 'smoke' suite is allowed"
+if [ -n "$URL_OVERRIDE" ]; then [ "$TARGET" != dev ] || die "--url needs --target staging or --target live (live runs read-only smoke tests only)"; URL="$URL_OVERRIDE"; else URL="$(target_url "$TARGET")"; fi; fail=0
+
+run_unit() {
+  [ -n "${UNIT_TEST_CMD:-}" ] || { warn "no unit tests configured (UNIT_TEST_CMD)"; return 0; }
+  info "UNIT tests: $UNIT_TEST_CMD"
+  (cd "$CODE_DIR" && bash -c "$UNIT_TEST_CMD") || fail=1
+}
+
+prepare_pw() {
+  [ -f "$TEST_DIR/playwright.config.js" ] || die "No test harness in $TESTS_SUBDIR/. Re-run scripts/load-project.sh or copy templates/tests"
+  [ -d "$TEST_DIR/node_modules" ] || { info "Installing test tooling"; (cd "$TEST_DIR" && npm install --no-audit --no-fund) || die "npm install failed in $TESTS_SUBDIR"; }
+  if [ "$1" = browsers ] && [ ! -f "$RUN_DIR/browsers.ok" ]; then
+    info "Installing Playwright browsers (first time only)"
+    (cd "$TEST_DIR" && npx playwright install chromium firefox) && touch "$RUN_DIR/browsers.ok" || die "browser install failed"
+  fi
+}
+
+run_pw() { # label needs(browsers|none) playwright-args...
+  local label="$1" needs="$2"; shift 2
+  prepare_pw "$needs"
+  info "$label tests against $URL"
+  (cd "$TEST_DIR" && BASE_URL="$URL" HEALTH_PATH="$HEALTH_PATH" npx playwright test $HEADED "$@") || fail=1
+}
+
+if [ "$TARGET" = dev ] && [ "$SUITE" != unit ]; then
+  curl -fsS -o /dev/null --max-time 3 "$URL${HEALTH_PATH}" 2>/dev/null || { info "App not running; starting it"; "$ROOT/scripts/app.sh" start || die "cannot start the app"; }
+fi
+
+case "$SUITE" in
+  unit)  run_unit ;;
+  api)   run_pw API none --project=api ;;
+  e2e)   run_pw E2E browsers --project=chromium --project=firefox ;;
+  smoke) run_pw SMOKE browsers --project=chromium --grep @smoke ;;
+  all)   run_unit; run_pw API none --project=api; run_pw E2E browsers --project=chromium --project=firefox ;;
+esac
+
+[ "$fail" = 0 ] && ok "TESTS PASSED ($SUITE on $TARGET)" || { echo "✖ TESTS FAILED ($SUITE on $TARGET). Report: $TESTS_SUBDIR/playwright-report" >&2; exit 1; }

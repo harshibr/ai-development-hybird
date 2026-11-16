@@ -1,0 +1,15 @@
+.env
+# per-project state: belongs to whichever project is loaded, never to the reusable server
+config/active.env
+config/generated.env
+config/project.env.previous
+.run/
+logs/*
+!logs/.gitkeep
+backups/*
+!backups/.gitkeep
+workspace/code/*
+!workspace/code/.gitkeep
+deploy/releases/
+node_modules/
+*.log

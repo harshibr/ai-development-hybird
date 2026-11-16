@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Shared helpers. Source from every script:  source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CODE_DIR="$ROOT/workspace/code"
+RUN_DIR="$ROOT/.run"
+LOG_DIR="$ROOT/logs"
+mkdir -p "$RUN_DIR" "$LOG_DIR" "$ROOT/workspace" "$ROOT/backups"
+
+info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+ok()   { printf '\033[1;32m✔\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m!\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31m✖\033[0m %s\n' "$*" >&2; exit 1; }
+
+# Read KEY=VALUE lines WITHOUT executing them (a config file can never run commands).
+# Values may be wrapped in '...' or "..."; empty values are ignored (= "not set"). Usage: load_env_file <file> [export]
+load_env_file() {
+  local f="$1" exp="${2:-}" line k v
+  [ -f "$f" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"; line="${line#export }"
+    case "$line" in ''|\#*) continue ;; esac
+    k="${line%%=*}"; v="${line#*=}"
+    [[ "$k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    if [[ "$v" =~ ^\'(.*)\'$ ]]; then v="${BASH_REMATCH[1]}"; elif [[ "$v" =~ ^\"(.*)\"$ ]]; then v="${BASH_REMATCH[1]}"; fi
+    [ -n "$v" ] || continue
+    printf -v "$k" '%s' "$v"
+    [ -n "$exp" ] && export "$k"
+  done < "$f"
+  return 0
+}
+
+# Precedence (later wins):  config/generated.env (written by Claude's onboarding)
+#   < config/project.env (your manual overrides) < config/active.env (repo + branch) < .env (secrets) < real environment
+CONFIG_KEYS="REPO_URL BRANCH INSTALL_CMD BUILD_CMD START_CMD UNIT_TEST_CMD PORT HEALTH_PATH BASE_URL STAGING_URL LIVE_URL TESTS_SUBDIR SHIP_TARGET STAGING_BRANCH UPLOADS_DIR DB_DUMP_CMD BACKUP_KEEP CI_RUNTIME CI_RUNTIME_VERSION CI_SERVICES CI_APT CI_SECRETS"
+declare -A _ORIG
+for _k in $CONFIG_KEYS; do [ -n "${!_k+x}" ] && _ORIG[$_k]="${!_k}"; done
+load_env_file "$ROOT/config/generated.env"
+load_env_file "$ROOT/config/project.env"
+load_env_file "$ROOT/config/active.env"
+load_env_file "$ROOT/.env" export
+for _k in "${!_ORIG[@]}"; do printf -v "$_k" '%s' "${_ORIG[$_k]}"; done
+
+PORT="${PORT:-3000}"
+HEALTH_PATH="${HEALTH_PATH:-/}"
+BASE_URL="${BASE_URL:-http://127.0.0.1:$PORT}"
+BACKUP_KEEP="${BACKUP_KEEP:-7}"
+SHIP_TARGET="${SHIP_TARGET:-staging}"
+STAGING_BRANCH="${STAGING_BRANCH:-staging}"
+TESTS_SUBDIR="${TESTS_SUBDIR:-tests}"
+# Tests live INSIDE the project so they are committed and pushed with the code.
+TEST_DIR="$CODE_DIR/$TESTS_SUBDIR"
+
+# Fallback guesses for anything onboarding/overrides left empty.
+if [ -d "$CODE_DIR" ]; then
+  if [ -f "$CODE_DIR/package.json" ]; then
+    INSTALL_CMD="${INSTALL_CMD:-npm ci || npm install}"
+    BUILD_CMD="${BUILD_CMD:-npm run build --if-present}"
+    START_CMD="${START_CMD:-npm start}"
+    UNIT_TEST_CMD="${UNIT_TEST_CMD:-npm test --if-present}"
+  elif [ -f "$CODE_DIR/requirements.txt" ] || [ -f "$CODE_DIR/pyproject.toml" ]; then
+    INSTALL_CMD="${INSTALL_CMD:-pip install -r requirements.txt}"
+    START_CMD="${START_CMD:-python3 app.py}"
+    UNIT_TEST_CMD="${UNIT_TEST_CMD:-python3 -m pytest}"
+  elif [ -f "$CODE_DIR/go.mod" ]; then
+    BUILD_CMD="${BUILD_CMD:-go build ./...}"
+    START_CMD="${START_CMD:-go run .}"
+    UNIT_TEST_CMD="${UNIT_TEST_CMD:-go test ./...}"
+  elif [ -f "$CODE_DIR/pom.xml" ]; then
+    BUILD_CMD="${BUILD_CMD:-mvn -q package -DskipTests}"
+    UNIT_TEST_CMD="${UNIT_TEST_CMD:-mvn -q test}"
+  fi
+fi
+
+require_project() {
+  [ -d "$CODE_DIR/.git" ] || die "No project loaded in workspace/code. Run: scripts/load-project.sh <repo-url>"
+}
+
+target_url() { # dev | staging | live
+  case "${1:-dev}" in
+    dev)     echo "$BASE_URL" ;;
+    staging) [ -n "${STAGING_URL:-}" ] || die "STAGING_URL is not set (config/project.env)"; echo "$STAGING_URL" ;;
+    live)    [ -n "${LIVE_URL:-}" ] || die "LIVE_URL is not set (config/project.env)"; echo "$LIVE_URL" ;;
+    *) die "unknown target '$1' (dev|staging|live)" ;;
+  esac
+}
+
+wait_for_http() { # url [seconds]
+  local url="$1" n="${2:-60}"
+  for _ in $(seq 1 "$n"); do
+    curl -fsS -o /dev/null --max-time 2 "$url" 2>/dev/null && return 0
+    sleep 1
+  done
+  return 1
+}

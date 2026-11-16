@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Let Claude figure out HOW to run the loaded project by reading its README, package files and code.
+#   scripts/onboard.sh [--force] [--no-verify]
+# Claude (read-only: it can only read files) proposes install/start/port/health/test settings.
+# We write them to config/generated.env, then PROVE them by starting the app and running the API test.
+# If that fails, the error goes back to Claude and it corrects itself (max 3 attempts).
+# Anything it cannot know (a secret, a choice) it asks YOU as a QUESTION.
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+require_project
+
+FORCE=0; VERIFY=1
+for a in "$@"; do case "$a" in --force) FORCE=1 ;; --no-verify) VERIFY=0 ;; *) die "usage: scripts/onboard.sh [--force] [--no-verify]" ;; esac; done
+GEN="$ROOT/config/generated.env"
+[ -f "$GEN" ] && [ "$FORCE" = 0 ] && { ok "Already onboarded (config/generated.env). Use --force to redo."; exit 0; }
+command -v claude >/dev/null || die "Claude CLI not found. Install it and log in, or set START_CMD etc. in config/project.env"
+
+KEYS="INSTALL_CMD BUILD_CMD START_CMD UNIT_TEST_CMD PORT HEALTH_PATH BASE_URL TESTS_SUBDIR UPLOADS_DIR DB_DUMP_CMD CI_RUNTIME CI_RUNTIME_VERSION CI_SERVICES CI_APT CI_SECRETS"
+FACTS="mongod=$(command -v mongod >/dev/null && echo yes || echo no) docker=$(command -v docker >/dev/null && echo yes || echo no) python3=$(command -v python3 >/dev/null && echo yes || echo no) node=$(node -v 2>/dev/null || echo no)"
+ANSWERS=""; PREV=""; FEEDBACK=""
+
+make_prompt() {
+cat <<EOF
+You are configuring an automated development server for the project in your current directory (read-only: you can only read files, do not try to edit anything).
+Read the README, package.json / requirements / go.mod / pom files (including those in sub-folders), .env.example, docker-compose and the entry-point code. Work out how to install, run and test it HERE on Linux.
+Machine facts: $FACTS.
+
+Reply with ONLY lines of the form KEY=VALUE (no markdown, no explanations, no code fences). Keys:
+INSTALL_CMD   one-line command that installs ALL dependencies (every sub-folder that needs it)
+BUILD_CMD     one-line build command, or leave the value empty if none
+START_CMD     one-line command that runs the whole app and stays in the foreground. It runs with bash from the project root.
+              If the app needs a database and the machine has the tool, start a TEMPORARY one inside this command: data in /tmp/<project>-db, a NON-default port, bound to 127.0.0.1, backgrounded with '&' (NEVER use --fork, daemon or nohup: every process must stay in this command's process group so stopping the app also stops it), and pass connection strings inline as env vars. Never use real credentials. Several processes may be started with '&'; the LAST one should be 'exec <main process>'.
+PORT          the port a browser opens (the frontend if there is a separate one)
+HEALTH_PATH   a URL path on that port that returns 2xx/3xx only when the app is really ready (prefer an API route that touches the database)
+BASE_URL      http://127.0.0.1:<PORT>
+UNIT_TEST_CMD one-line command for the project's own unit tests, or empty if it has none
+TESTS_SUBDIR  folder for our browser/API tests (default tests; use another name ONLY if the project already uses tests/ for something else)
+UPLOADS_DIR   folder (relative to project root) where users' uploaded files are stored, or empty
+DB_DUMP_CMD   command that prints a database dump to stdout, or empty
+
+ALSO decide what GitHub's EMPTY Ubuntu machine needs to run this project's tests (it has only Node and Docker; nothing else):
+CI_RUNTIME          main language runtime to install: node, python, java, go, dotnet, ruby, php, rust or none
+CI_RUNTIME_VERSION  version to install (for example 22, 3.12, 21, 1.22), taken from the project's files (.nvmrc, engines, pyproject, go.mod, pom, .tool-versions); empty = a sensible current one
+CI_SERVICES         comma-separated databases/services the app needs while running, each as name:port where port is the localhost port your START_CMD connects to. Allowed names: mongo, redis, postgres, mysql, mariadb, rabbitmq. Example: postgres:5433,redis:6379. Empty if none. On GitHub they run as containers with STANDARD credentials (postgres: user postgres / password postgres; mysql and mariadb: user root / password root / database app), so use exactly those credentials in the connection strings inside START_CMD.
+CI_APT              space-separated extra Ubuntu packages needed (for example ffmpeg), or empty
+CI_SECRETS          space-separated NAMES (never values) of environment variables the project needs that are secret, taken from .env.example and the code
+If you cannot decide something without the developer (a secret, an external service, a real choice), output one line QUESTION=<your short question> and nothing else.
+EOF
+[ -n "$ANSWERS" ] && printf '\nThe developer answered your earlier questions: %s\n' "$ANSWERS"
+[ -n "$FEEDBACK" ] && printf '\nYour previous answer was:\n%s\n\nIt FAILED when tried. Output of the failed attempt:\n%s\n\nFix the settings and answer again with the full set of KEY=VALUE lines.\n' "$PREV" "$FEEDBACK"
+}
+
+normalize() { # strip one pair of quotes, then re-quote safely for our file format
+  local v="$1"
+  [[ "$v" =~ ^\'(.*)\'$ ]] && v="${BASH_REMATCH[1]}"
+  [[ "$v" =~ ^\"(.*)\"$ ]] && v="${BASH_REMATCH[1]}"
+  if [[ "$v" != *\'* ]]; then printf "'%s'" "$v"; elif [[ "$v" != *\"* ]]; then printf '"%s"' "$v"; else return 1; fi
+}
+
+write_generated() { # reads the answer text from $1
+  local out="$RUN_DIR/gen.tmp" key line v
+  { echo "# Written by scripts/onboard.sh (Claude read the project). Safe to delete: it is regenerated. Put overrides in config/project.env"; } > "$out"
+  for key in $KEYS; do
+    line="$(printf '%s\n' "$1" | grep -E "^$key=" | head -1)"; [ -n "$line" ] || continue
+    v="$(normalize "${line#*=}")" || { warn "skipped $key (unsupported quoting)"; continue; }
+    printf '%s=%s\n' "$key" "$v" >> "$out"
+  done
+  grep -q '^PORT=' "$out" && ! grep -q '^BASE_URL=' "$out" && printf "BASE_URL='http://127.0.0.1:%s'\n" "$(grep '^PORT=' "$out" | tr -dc '0-9')" >> "$out"
+  grep -q '^START_CMD=' "$out" || return 1
+  mv "$out" "$GEN"
+}
+
+for attempt in 1 2 3; do
+  info "Onboarding: Claude is reading the project (attempt $attempt of 3)"
+  PROMPT="$(make_prompt)"
+  ANS="$(cd "$CODE_DIR" && timeout 300 claude -p "$PROMPT" --allowedTools "Read,Glob,Grep" --max-turns 30 2>"$RUN_DIR/onboard.err")"
+  if [ -z "$ANS" ]; then warn "Claude returned nothing: $(tail -3 "$RUN_DIR/onboard.err")"; FEEDBACK="(no answer received)"; PREV=""; continue; fi
+
+  Q="$(printf '%s\n' "$ANS" | grep -E '^QUESTION=' | head -1)"
+  if [ -n "$Q" ]; then
+    echo "Claude asks: ${Q#QUESTION=}"
+    if [ -t 0 ]; then read -r -p "Your answer: " A; ANSWERS="$ANSWERS [Q: ${Q#QUESTION=} A: $A]"; PREV="$ANS"; FEEDBACK=""; continue
+    else die "Needs your input. Put the answer in config/project.env (see the question above) and re-run scripts/onboard.sh"; fi
+  fi
+
+  write_generated "$ANS" || { warn "Claude's answer had no START_CMD"; PREV="$ANS"; FEEDBACK="no START_CMD line was found"; continue; }
+  ok "Claude wrote config/generated.env"
+  sed -n '2,$p' "$GEN" | sed 's/^/     /'
+
+  [ "$VERIFY" = 1 ] || exit 0
+  info "Verifying: start the app and run the API test"
+  "$ROOT/scripts/app.sh" stop >/dev/null 2>&1
+  : > "$LOG_DIR/app.log"
+  if "$ROOT/scripts/app.sh" start >"$RUN_DIR/verify.out" 2>&1 && "$ROOT/scripts/run-tests.sh" api >>"$RUN_DIR/verify.out" 2>&1; then
+    "$ROOT/scripts/app.sh" stop >/dev/null 2>&1
+    ok "Verified: the app starts and answers. Onboarding done."; exit 0
+  fi
+  "$ROOT/scripts/app.sh" stop >/dev/null 2>&1
+  warn "Verification failed"
+  PREV="$ANS"; FEEDBACK="$(sed 's/\x1b\[[0-9;]*m//g' "$RUN_DIR/verify.out" | tail -25)
+--- app log (last 25 lines) ---
+$(tail -25 "$LOG_DIR/app.log" 2>/dev/null)"
+  mv "$GEN" "$RUN_DIR/generated.failed" 2>/dev/null
+done
+die "Could not onboard automatically. Set START_CMD / PORT / HEALTH_PATH in config/project.env, see $RUN_DIR/verify.out"
