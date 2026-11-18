@@ -19,7 +19,7 @@
       "Read", "Glob", "Grep",
       "Bash(npm:*)", "Bash(npx:*)", "Bash(node:*)", "Bash(python3:*)", "Bash(pytest:*)",
       "Bash(ls:*)", "Bash(mkdir:*)", "Bash(cat:*)",
-      "Bash(scripts/run-tests.sh:*)", "Bash(scripts/release.sh:*)", "Bash(scripts/app.sh:*)", "Bash(scripts/security-check.sh)",
+      "Bash(scripts/run-tests.sh:*)", "Bash(scripts/release.sh:*)", "Bash(scripts/explore.sh:*)", "Bash(scripts/repair.sh:*)", "Bash(scripts/app.sh:*)", "Bash(scripts/security-check.sh)",
       "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)"
     ],
     "deny": [

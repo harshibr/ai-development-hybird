@@ -35,6 +35,19 @@ for exactly that. After it finishes, tell the developer the result in simple wor
 Run it WITHOUT `--yes` first, show the developer the preview (which changes will be undone), ask for a clear yes in chat, and only then
 re-run the same command with `--yes`. Rollback adds new commits; it never erases history.
 
+## Exploring like a person: ONLY when the developer asks
+"explore staging", "test it like a user", "check how it looks": run `scripts/explore.sh --target staging` (or `--target dev`; add `--look` to avoid typing).
+It opens the app in a real browser at phone, tablet and desktop size, tries awkward input, and writes `logs/explore-<time>/report.md`.
+Show the developer the report's ranked problems in simple words. It never types into live: `--target live` is look-only.
+Fix only what the developer picks. Every problem gets a failing test FIRST, then the fix. Do not delete the explorer's test data unless asked.
+
+## When GitHub's run is red: ONLY when the developer asks
+"fix the red run", "GitHub failed": run `scripts/repair.sh` (add `--watch` to wait for a run in progress). It saves the log and names the kind of failure.
+- hosting: not a code problem. Tell the developer; offer `scripts/repair.sh --rerun`. Do not change code for it.
+- tests / security / build / code: read the log in `logs/ci-failure-<run>.txt`, find the ROOT cause, fix it locally, run `scripts/run-tests.sh all`, then stop and report.
+  Never weaken, skip or delete a test, never edit `.github/`, never use `--skip-gate`. At most 3 attempts; if still failing, explain and ask.
+- You do not push. The developer says "push to staging" when ready.
+
 ## What the gate checks (so you do not learn it by failing)
 - code changes without any new or changed test fail the gate
 - tests may only be added or strengthened: deleting a test, removing assertions, `.skip`, `.only`, `.fixme` fail the gate

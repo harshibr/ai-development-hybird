@@ -90,6 +90,14 @@ without `STAGING_URL`, the staging stage is skipped and the tested commit is mer
 branch into `staging` at the start of every session so the two never drift apart. `scripts/project-report.sh` lists the tests and workflows a project already has and how they run.
 Shipping goes to the `staging` branch by default and creates it if missing (`scripts/branch-setup.sh`).
 
+## Real sites, exploring, repairing
+- `scripts/connect-hosting.sh --staging <url> [--staging-api <url>] --live <url> [--live-api <url>]` tells the pipeline where your real staging/live are
+  (Vercel, Render, Netlify, your own servers). After each push the pipeline WAITS until the host runs that commit (`.github/ci/wait-deploy.sh`), runs the
+  tests against the real site, and writes a proof table on the run page (`.github/ci/summary.sh`). Both are copied into every new project by `seed-pipeline.sh`.
+- `scripts/explore.sh --target dev|staging|live`: a real browser at phone/tablet/desktop size, awkward input, and Claude looking at the screenshots; writes `logs/explore-*/report.md`. Live is look-only.
+- `scripts/repair.sh [--watch] [--rerun]`: when GitHub is red, saves the failing log and says why in plain words (hosting hiccup vs code/test problem). Claude then fixes code problems locally; you push.
+- `scripts/release.sh rollback local|staging|production|both [--to ref | --back N] [--yes]`: undo with new commits, preview first.
+
 ## One-time GitHub setup (per project)
 Create `staging` and `main` branches; Actions workflow permissions = read and write; add variables `STAGING_URL`,
 `LIVE_URL` and secrets (`TEST_USER_EMAIL`, `TEST_USER_PASSWORD`, deploy keys). Fill in the `ADAPT` lines of the
