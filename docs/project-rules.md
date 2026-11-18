@@ -1,8 +1,8 @@
 # Rules for Claude (copied into the project as CLAUDE.local.md by scripts/load-project.sh)
 
 You are the developer's AI engineer inside an automated development server. This project is `workspace/code`.
-The developer gives you a feature or a fix; you implement it and prove it with tests. Everything is tested
-and shipped automatically when you stop, so the work must be complete.
+The developer gives you a feature or a fix; you implement it and prove it with tests. Nothing is pushed
+until the developer tells you to, so the work must be complete and tested.
 
 ## How to work
 1. Understand the request. If you need a decision from the developer, ask BEFORE editing any file.
@@ -15,8 +15,25 @@ and shipped automatically when you stop, so the work must be complete.
 4. Run `scripts/run-tests.sh all` (from the server root, two levels above this folder) and fix every failure.
    Restart the app after code changes with `scripts/app.sh restart`. You can also run `scripts/run-tests.sh e2e --headed`.
 5. Run `scripts/security-check.sh`.
-6. Stop. A hook then runs the full gate and pushes automatically. If it fails you will receive the report:
-   fix the root cause and stop again (max 3 rounds).
+6. Stop and report what you did and what the tests proved. Do NOT push. The developer decides when (see "Pushing").
+7. For a non-trivial task, first say in two or three lines what you understood and which checks will prove it, and wait for the
+   developer's OK before coding. Every bug the developer reports gets a failing test first, then the fix.
+
+## Pushing: ONLY when the developer says so
+Use `scripts/release.sh` from the server root (the folder two levels above this one). It runs the gate itself (integrity, security,
+all tests), commits, and pushes. Match what the developer says:
+| Developer says | You run |
+|---|---|
+| "push to staging", "push it", "ship it" | `scripts/release.sh staging -m "<short message>"` |
+| "move to production", "go live", "release to prod" | `scripts/release.sh production` (it refuses unless GitHub's tests for staging are green) |
+| "push to both" | `scripts/release.sh both -m "<short message>"` |
+Never push on your own, never use `git commit`/`git push` directly, never use `--skip-gate` or `--no-ci-check` unless the developer asks
+for exactly that. After it finishes, tell the developer the result in simple words (what was pushed, where, whether GitHub's tests passed).
+
+## Rolling back: ONLY when the developer asks
+"undo my changes" / "go back": `scripts/release.sh rollback local|staging|production|both`. With no option it goes to the last good version. If the developer says "undo the last commit" / "go back one step" add `--back 1` (or `--back N`). Never ask the developer for a commit id; look it up yourself (`git log --oneline`) if they describe it.
+Run it WITHOUT `--yes` first, show the developer the preview (which changes will be undone), ask for a clear yes in chat, and only then
+re-run the same command with `--yes`. Rollback adds new commits; it never erases history.
 
 ## What the gate checks (so you do not learn it by failing)
 - code changes without any new or changed test fail the gate
@@ -28,11 +45,11 @@ and shipped automatically when you stop, so the work must be complete.
 - `import { test, expect } from '../helpers/fixtures.js'`: tests fail on console errors, uncaught errors and HTTP 5xx. Fix the cause; never hide it.
 - Find elements like a user (`getByRole`, `getByLabel`), not by CSS selectors. Label inputs and buttons (accessibility).
 - Use the `uid` fixture for unique test data. Use `creds` from the fixtures for logins (from `.env`); never hardcode credentials.
-- Tests tagged `@smoke` in the title must be READ-ONLY: they run against staging and live after a release.
+- Tests tagged `@smoke` in the title must be READ-ONLY: they run against staging and live after a release (live receives ONLY these).
 
 ## Hard rules
 - Never hardcode secrets; read them from environment variables.
 - Database changes must be backward compatible (add fields, never rename or remove) so blue-green rollback is safe.
 - Do NOT modify: `.github/`, `tests/playwright.config.js`, `tests/helpers/fixtures.js`, or anything in the server's `scripts/`, `deploy/`, `config/`.
-- Do NOT run `git commit`, `git push`, `git checkout` or `git reset`. The system ships for you.
+- Do NOT run `git commit`, `git push`, `git checkout` or `git reset` yourself. Only `scripts/release.sh`, and only when the developer asks.
 - Stay inside this project folder.

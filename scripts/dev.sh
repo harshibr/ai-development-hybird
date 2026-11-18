@@ -18,11 +18,11 @@ cat <<EOF
 ━━━ Development server ━━━
  Project : $(git -C "$CODE_DIR" remote get-url origin 2>/dev/null)  [$(git -C "$CODE_DIR" rev-parse --abbrev-ref HEAD)]
  App     : $BASE_URL   (open in your browser)
- Flow    : you describe a feature/fix -> Claude codes it + writes tests in $TESTS_SUBDIR/
-           -> when Claude stops: integrity + security + unit + API + browser tests
-           -> pass: pushed to GitHub ($SHIP_TARGET: $([ "$SHIP_TARGET" = staging ] && echo "$STAGING_BRANCH" || echo "own branch per task")), CI/CD tests, deploys staging, then live
-           -> fail: Claude gets the report and fixes it (max 3 rounds)
+ Flow    : describe a feature/fix -> Claude codes it + writes tests in $TESTS_SUBDIR/ and runs them.
+           NOTHING is pushed until YOU say so. Tell Claude:
+             "push to staging"       -> checks + tests, then pushed to $STAGING_BRANCH (GitHub tests it)
+             "move to production"    -> staging -> production, only if GitHub's tests for staging are green
+             "push to both"          -> staging, wait for green, then production
 
 EOF
-export AUTO_SHIP=1
 cd "$ROOT" && exec claude "$@"

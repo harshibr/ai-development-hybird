@@ -7,5 +7,7 @@ This is a reusable development server. It holds NO project code itself.
 
 When working on the loaded project, follow `workspace/code/CLAUDE.local.md` (generated from `docs/project-rules.md`):
 implement in `workspace/code`, add tests in `workspace/code/tests`, run `scripts/run-tests.sh all` until it passes,
-run `scripts/security-check.sh`, then stop. A Stop hook runs the gate and ships to GitHub automatically.
-Never commit or push yourself. Never put secrets in files; they belong in `.env`.
+run `scripts/security-check.sh`, then stop and report. NOTHING is pushed automatically.
+Push only when the developer says so: "push to staging" -> `scripts/release.sh staging`, "move to production" -> `scripts/release.sh production`,
+"push to both" -> `scripts/release.sh both`. Rollbacks: `scripts/release.sh rollback ...` (preview first, `--yes` only after the developer agrees).
+Never run git commit/push yourself. Never put secrets in files; they belong in `.env`.

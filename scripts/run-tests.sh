@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run test cases. They live in the project (workspace/code/tests) and are pushed with it.
-#   scripts/run-tests.sh [unit|api|e2e|smoke|all] [--target dev|staging|live] [--url https://...] [--headed]
+#   scripts/run-tests.sh [unit|api|e2e|smoke|all] [--target dev|staging|live] [--url https://...] [--api-url https://...] [--headed]
 #   unit   the project's own unit tests (UNIT_TEST_CMD)
 #   api    API tests (Playwright request client)
 #   e2e    browser tests in Chromium + Firefox
@@ -8,18 +8,22 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_project
 
-SUITE="all"; TARGET="dev"; HEADED=""; URL_OVERRIDE=""
+SUITE="all"; TARGET="dev"; HEADED=""; URL_OVERRIDE=""; API_OVERRIDE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     unit|api|e2e|smoke|all) SUITE="$1"; shift ;;
     --target) TARGET="$2"; shift 2 ;;
     --url) URL_OVERRIDE="$2"; shift 2 ;;
+    --api-url) API_OVERRIDE="$2"; shift 2 ;;
     --headed) HEADED="--headed"; shift ;;
-    *) die "usage: scripts/run-tests.sh [unit|api|e2e|smoke|all] [--target dev|staging|live] [--url https://...] [--headed]" ;;
+    *) die "usage: scripts/run-tests.sh [unit|api|e2e|smoke|all] [--target dev|staging|live] [--url https://...] [--api-url https://...] [--headed]" ;;
   esac
 done
 [ "$TARGET" = live ] && [ "$SUITE" != smoke ] && die "On live only the read-only 'smoke' suite is allowed"
 if [ -n "$URL_OVERRIDE" ]; then [ "$TARGET" != dev ] || die "--url needs --target staging or --target live (live runs read-only smoke tests only)"; URL="$URL_OVERRIDE"; else URL="$(target_url "$TARGET")"; fi; fail=0
+# API on a different address than the page (e.g. page on Vercel, API on Render): STAGING_API_URL / LIVE_API_URL or --api-url
+API_URL_USE="$API_OVERRIDE"
+if [ -z "$API_URL_USE" ]; then case "$TARGET" in staging) API_URL_USE="${STAGING_API_URL:-}" ;; live) API_URL_USE="${LIVE_API_URL:-}" ;; esac; fi
 
 run_unit() {
   [ -n "${UNIT_TEST_CMD:-}" ] || { warn "no unit tests configured (UNIT_TEST_CMD)"; return 0; }
@@ -40,7 +44,7 @@ run_pw() { # label needs(browsers|none) playwright-args...
   local label="$1" needs="$2"; shift 2
   prepare_pw "$needs"
   info "$label tests against $URL"
-  (cd "$TEST_DIR" && BASE_URL="$URL" HEALTH_PATH="$HEALTH_PATH" npx playwright test $HEADED "$@") || fail=1
+  (cd "$TEST_DIR" && BASE_URL="$URL" API_URL="$API_URL_USE" EXPECT_COMMIT="${EXPECT_COMMIT:-}" HEALTH_PATH="$HEALTH_PATH" npx playwright test $HEADED "$@") || fail=1
 }
 
 if [ "$TARGET" = dev ] && [ "$SUITE" != unit ]; then
@@ -51,7 +55,7 @@ case "$SUITE" in
   unit)  run_unit ;;
   api)   run_pw API none --project=api ;;
   e2e)   run_pw E2E browsers --project=chromium --project=firefox ;;
-  smoke) run_pw SMOKE browsers --project=chromium --grep @smoke ;;
+  smoke) run_pw SMOKE browsers --project=api --project=chromium --grep @smoke ;;
   all)   run_unit; run_pw API none --project=api; run_pw E2E browsers --project=chromium --project=firefox ;;
 esac
 

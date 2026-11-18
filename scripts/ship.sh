@@ -33,7 +33,7 @@ else
 fi
 git add -A
 git commit -q -m "$MSG" || die "commit failed"
-git ls-remote --exit-code --heads origin "$BR" >/dev/null 2>&1 && git pull --rebase -q origin "$BR"
+git ls-remote --exit-code --heads origin "$BR" >/dev/null 2>&1 && git pull --no-rebase --no-edit -q origin "$BR"
 git push -u origin "$BR" || die "push failed (check: gh auth status)"
 if [ "$TO" = staging ]; then ok "Pushed to origin/$BR. GitHub CI/CD now tests, deploys staging and promotes to live."
 else ok "Pushed $BR. Open a PR: gh pr create --base staging"; fi
