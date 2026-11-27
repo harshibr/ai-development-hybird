@@ -51,6 +51,10 @@ Fix only what the developer picks. Every problem gets a failing test FIRST, then
 ## What the gate checks (so you do not learn it by failing)
 - code changes without any new or changed test fail the gate
 - tests may only be added or strengthened: deleting a test, removing assertions, `.skip`, `.only`, `.fixme` fail the gate
+- every changed check is listed in the gate's report ("Changed checks in ..."); a test that loses more specific checks than it gains fails
+- the one exception is a test of a feature the DEVELOPER removed: only when the developer says so in plain words ("remove X, and I approve deleting its test"),
+  add a line to `docs/removed-tests.md` in the project: ``- `tests/e2e/x.spec.js` - why it was removed (approved YYYY-MM-DD)``, then delete or trim that test.
+  Never add a line to that file on your own, and never for a test that merely fails or is flaky.
 - no secrets in code, no tracked `.env`, no high/critical dependency vulnerabilities
 - unit + API + browser tests (Chromium and Firefox) must all pass
 

@@ -14,7 +14,7 @@ GEN="$ROOT/config/generated.env"
 [ -f "$GEN" ] && [ "$FORCE" = 0 ] && { ok "Already onboarded (config/generated.env). Use --force to redo."; exit 0; }
 command -v claude >/dev/null || die "Claude CLI not found. Install it and log in, or set START_CMD etc. in config/project.env"
 
-KEYS="INSTALL_CMD BUILD_CMD START_CMD UNIT_TEST_CMD PORT HEALTH_PATH BASE_URL TESTS_SUBDIR UPLOADS_DIR DB_DUMP_CMD CI_RUNTIME CI_RUNTIME_VERSION CI_SERVICES CI_APT CI_SECRETS"
+KEYS="INSTALL_CMD BUILD_CMD START_CMD UNIT_TEST_CMD PORT HEALTH_PATH BASE_URL TESTS_SUBDIR UPLOADS_DIR DB_DUMP_CMD CI_RUNTIME CI_RUNTIME_VERSION CI_SERVICES CI_APT CI_SECRETS CI_ENV TEST_DATA_CLEAN_CMD"
 FACTS="mongod=$(command -v mongod >/dev/null && echo yes || echo no) docker=$(command -v docker >/dev/null && echo yes || echo no) python3=$(command -v python3 >/dev/null && echo yes || echo no) node=$(node -v 2>/dev/null || echo no)"
 ANSWERS=""; PREV=""; FEEDBACK=""
 
@@ -43,6 +43,8 @@ CI_RUNTIME_VERSION  version to install (for example 22, 3.12, 21, 1.22), taken f
 CI_SERVICES         comma-separated databases/services the app needs while running, each as name:port where port is the localhost port your START_CMD connects to. Allowed names: mongo, redis, postgres, mysql, mariadb, rabbitmq. Example: postgres:5433,redis:6379. Empty if none. On GitHub they run as containers with STANDARD credentials (postgres: user postgres / password postgres; mysql and mariadb: user root / password root / database app), so use exactly those credentials in the connection strings inside START_CMD.
 CI_APT              space-separated extra Ubuntu packages needed (for example ffmpeg), or empty
 CI_SECRETS          space-separated NAMES (never values) of environment variables the project needs that are secret, taken from .env.example and the code
+CI_ENV              space-separated NAME=value pairs of NON-secret environment variables the app needs at runtime that GitHub's machine will not have, because .env is not committed. Include EVERY variable the code reads without a fallback and that .env.example lists (JWT_SECRET, SESSION_SECRET ...) with a throwaway test value that is clearly not real, for example JWT_SECRET=ci-test-secret-not-real. Values must not contain spaces. Never put a real secret here. Empty if none.
+TEST_DATA_CLEAN_CMD one shell command that deletes ONLY throwaway test data (fake users the tests registered, and their records) from the LOCAL dev database, never anything else. It runs before each local test run. Use the project's real database tool and local address/port from START_CMD (for example mongosh --quiet "<local uri>" --eval "..."). Match only the test accounts' email pattern the tests use (for example addresses ending @test.test). Empty if the project has no database or tests create no data.
 If you cannot decide something without the developer (a secret, an external service, a real choice), output one line QUESTION=<your short question> and nothing else.
 EOF
 [ -n "$ANSWERS" ] && printf '\nThe developer answered your earlier questions: %s\n' "$ANSWERS"

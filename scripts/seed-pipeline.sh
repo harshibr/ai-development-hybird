@@ -19,13 +19,14 @@ sed -e "s#__STAGING__#$STAGING_BRANCH#g" -e "s#__MAIN__#$MAIN#g" -e "s#__TESTS_D
 
 # Render Claude's CI decisions: runtime setup, service containers, system packages, secrets
 CI_RUNTIME="${CI_RUNTIME:-}" CI_RUNTIME_VERSION="${CI_RUNTIME_VERSION:-}" CI_SERVICES="${CI_SERVICES:-}" \
-CI_APT="${CI_APT:-}" CI_SECRETS="${CI_SECRETS:-}" START_CMD="${START_CMD:-}" \
+CI_APT="${CI_APT:-}" CI_SECRETS="${CI_SECRETS:-}" CI_ENV="${CI_ENV:-}" START_CMD="${START_CMD:-}" \
 python3 - "$W/pipeline.yml" <<'PY'
 import os, re, sys
 p = sys.argv[1]; s = open(p).read()
 rt  = os.environ["CI_RUNTIME"].strip().lower(); ver = os.environ["CI_RUNTIME_VERSION"].strip()
 spec = os.environ["CI_SERVICES"].strip(); apt = os.environ["CI_APT"].strip(); secrets = os.environ["CI_SECRETS"].split()
 start = os.environ["START_CMD"]
+ci_env = [x for x in os.environ["CI_ENV"].split() if "=" in x]   # NAME=value pairs: NON-secret test values
 
 # fallback when Claude gave no CI_SERVICES: infer from the start command
 if not spec:
@@ -67,6 +68,7 @@ elif rt in V:
 if apt: steps += ["      - name: System packages", f"        run: sudo apt-get update && sudo apt-get install -y {apt}"]
 s = s.replace("      # __RUNTIME_SETUP__\n", ("\n".join(steps) + "\n") if steps else "")
 s = s.replace("      # __SECRETS__\n", "".join(f"      {n}: ${{{{ secrets.{n} }}}}\n" for n in secrets))
+s = s.replace("      # __CI_ENV__\n", "".join('      %s: "%s"\n' % tuple(kv.split("=", 1)) for kv in ci_env))
 open(p, "w").write(s)
 print("CI profile: runtime=%s%s services=%s apt=%s secrets=%s" % (rt or "(unspecified)", " " + ver if ver else "", spec or "none", apt or "none", " ".join(secrets) or "none"))
 PY

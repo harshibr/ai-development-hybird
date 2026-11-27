@@ -47,8 +47,20 @@ run_pw() { # label needs(browsers|none) playwright-args...
   (cd "$TEST_DIR" && BASE_URL="$URL" API_URL="$API_URL_USE" EXPECT_COMMIT="${EXPECT_COMMIT:-}" HEALTH_PATH="$HEALTH_PATH" npx playwright test $HEADED "$@") || fail=1
 }
 
+# Local (dev) runs ALWAYS restart the app first, so the tests hit the code as it is now, never a stale backend/frontend
+# from before the last change. (Quick re-runs with no code change: AIDEV_NO_RESTART=1)
 if [ "$TARGET" = dev ] && [ "$SUITE" != unit ]; then
-  curl -fsS -o /dev/null --max-time 3 "$URL${HEALTH_PATH}" 2>/dev/null || { info "App not running; starting it"; "$ROOT/scripts/app.sh" start || die "cannot start the app"; }
+  alive() { curl -fsS -o /dev/null --max-time 3 "$URL${HEALTH_PATH}" 2>/dev/null; }
+  if [ "${AIDEV_NO_RESTART:-0}" = 1 ]; then
+    alive || { info "App not running; starting it"; "$ROOT/scripts/app.sh" start || die "cannot start the app"; }
+  else
+    info "Restarting the app so the tests run against the current code"
+    "$ROOT/scripts/app.sh" stop
+    sleep 1
+    alive && die "Something still answers on $URL after stopping the app: an old copy was started outside scripts/app.sh. Stop it (check the port with: ss -ltnp), then run again. Testing it would test OLD code."
+    "$ROOT/scripts/app.sh" start || die "cannot start the app"
+  fi
+  "$ROOT/scripts/clean-test-data.sh" || true   # local dev database only; removes the fake users earlier runs left behind
 fi
 
 case "$SUITE" in

@@ -29,6 +29,7 @@ jobs:
       TEST_USER_EMAIL: ${{ secrets.TEST_USER_EMAIL }}
       TEST_USER_PASSWORD: ${{ secrets.TEST_USER_PASSWORD }}
       # __SECRETS__
+      # __CI_ENV__
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }

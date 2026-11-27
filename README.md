@@ -27,11 +27,11 @@ ai-development-system/
 │           ├── e2e/       browser tests (Chromium + Firefox)
 │           ├── api/       API tests
 │           └── helpers/   fixtures (fail on console errors / 5xx), credentials from .env
-├── scripts/               setup, load-project, dev, app, run-tests, test-integrity, security-check, ship, auto-ship, backup
+├── scripts/               setup, load-project, dev, app, run-tests, test-integrity, security-check, release, ship, backup
 ├── deploy/blue-green.sh   zero-downtime release + rollback
 ├── templates/             test harness + GitHub pipeline seeded into every project
 ├── config/project.env     per-project commands/URLs (auto-detected if empty)
-├── .claude/settings.json  automatic gate+ship hook and protection of the tooling
+├── .claude/settings.json  permissions: protection of the tooling (no automatic push)
 ├── backups/  logs/  docs/
 └── .env.example           test credentials / secrets template
 ```
@@ -41,15 +41,17 @@ ai-development-system/
 scripts/setup.sh                       # once: check tools, Claude + GitHub login, create .env
 scripts/load-project.sh <repo-url>     # clone into workspace/code, seed tests/ + pipeline, Claude reads the README/code and
                                        # works out how to run it (writes config/generated.env, then proves it by starting the app)
-scripts/dev.sh                         # start the app (http://127.0.0.1:3000) and open Claude with auto-ship ON
+scripts/dev.sh                         # start the app (http://127.0.0.1:3000) and open Claude (nothing is pushed until you say so)
 ```
-Then just type the task to Claude ("add a search box", "fix the login bug"). When Claude stops:
+Then just type the task to Claude ("add a search box", "fix the login bug"). Claude codes it, writes tests, runs
+`scripts/run-tests.sh all` and `scripts/security-check.sh`, then **stops and reports. Nothing is pushed automatically.**
+When you are happy, tell Claude:
 
-1. **test-integrity**: code changes need tests; no deleted/skipped/weakened tests
-2. **security-check**: secrets, tracked `.env`, dependency audit
-3. **tests**: unit, API, browser (real Chromium + Firefox against the running app)
-4. fail -> Claude receives the report and fixes it (max 3 rounds). pass -> committed and pushed to the project's `staging` branch
-5. **GitHub CI/CD**: test -> deploy staging -> smoke test -> promote to `main` -> deploy live -> smoke test -> rollback on failure
+- "push to staging" -> `scripts/release.sh staging`: integrity + security + all tests, then commit and push
+- "move to production" -> `scripts/release.sh production`: only if GitHub's tests for staging are green
+- "push to both" -> staging, wait for green, then production
+
+**GitHub CI/CD** then runs: test -> deploy staging -> full tests on staging; on `main`: deploy live -> read-only smoke tests.
 
 Switch project: `scripts/load-project.sh <other-repo-url>` (old clone is moved into `backups/`, never deleted).
 Prefer pull requests over direct staging pushes? Set `SHIP_TARGET=branch` in `config/project.env`.
@@ -59,7 +61,7 @@ Prefer pull requests over direct staging pushes? Set `SHIP_TARGET=branch` in `co
 |---|---|
 | `scripts/load-project.sh <url> [--branch b] [--force] [--no-onboard]` | clone project (default branch), seed tests + pipeline, onboard |
 | `scripts/onboard.sh [--force]` | Claude reads the project and writes + verifies its run settings |
-| `scripts/dev.sh` | app + Claude with automatic test-and-ship |
+| `scripts/dev.sh` | app + Claude (pushes only on your instruction) |
 | `scripts/app.sh start\|stop\|restart\|status\|logs` | run the dev app for browser access |
 | `scripts/run-tests.sh [unit\|api\|e2e\|smoke\|all] [--target dev\|staging\|live] [--headed]` | run tests anywhere; `live` is smoke-only |
 | `scripts/test-integrity.sh` / `scripts/security-check.sh` | the two gate checks |
