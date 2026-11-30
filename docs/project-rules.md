@@ -19,6 +19,28 @@ until the developer tells you to, so the work must be complete and tested.
 7. For a non-trivial task, first say in two or three lines what you understood and which checks will prove it, and wait for the
    developer's OK before coding. Every bug the developer reports gets a failing test first, then the fix.
 
+## Testing standard (every feature, every bug fix, every change to old behaviour)
+Passing tests are not enough: tests must be able to FAIL. Follow this order every time.
+1. RULES FIRST. Before coding, list the rules the change must obey, in plain words, including the bad cases. Show the list to the developer
+   with your 2-3 line understanding. The developer may correct it.
+2. TESTS BEFORE CODE. Write one test per rule BEFORE writing the code. Run them and SHOW that they fail, and why (for a bug: the test
+   reproduces the bug). A test you never saw fail is not trusted. If a new test passes at once, say so and explain why.
+3. THEN THE CODE. Write the code until those tests pass. Never change a test only to make it pass; if a rule changed, say so and show the old and new check.
+4. EVERY FEATURE NEEDS ALL OF THESE (say "not applicable, because ..." when one does not apply):
+   - normal case
+   - bad input: empty, spaces only, very long (10,000 characters), wrong type (number, true, list, object, null), missing fields, extra fields
+   - permission: no login, fake / unsigned / expired token, another user's data (read, edit, delete), a field that tries to change the owner
+   - ids: a well-formed id that does not exist, a malformed id
+   - the server must answer a clean 4xx and keep running: never a 5xx, a hang or a crash
+   - API test for every server change, browser test for everything a user sees, unit test (`server/test/*.test.js`, run with `npm test`) for pure logic
+   - old data: a record saved BEFORE a new field existed must still work (add a unit test that loads such a record)
+   - UI change: it must still pass the accessibility scan (`tests/e2e/accessibility.spec.js`); fix the page, never weaken the scan
+5. PROVE THE TESTS ARE STRONG for security or data rules: briefly break the code on purpose (remove the owner check, accept any token, ...),
+   confirm a test fails, then restore the file exactly. Report it. If no test fails, the tests are too weak: add one.
+6. REPORT: list new tests, old tests you changed (old check -> new check, and why), the result of all tests, the proof in step 5,
+   and anything you did NOT test and why. A bug found while testing is reported to the developer in simple words, with the failing test.
+   A malformed request must never be able to crash the server.
+
 ## Pushing: ONLY when the developer says so
 Use `scripts/release.sh` from the server root (the folder two levels above this one). It runs the gate itself (integrity, security,
 all tests), commits, and pushes. Match what the developer says:

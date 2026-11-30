@@ -19,11 +19,15 @@ on:
 
 permissions:
   contents: read
+  statuses: read         # to read the host's deploy status on a commit (Coolify, Vercel, Netlify ...)
   deployments: read      # to see when the host (Vercel, Render ...) has finished deploying a commit
+
+# RUNNERS: by default jobs run on GitHub's machines. To use your own server (no GitHub minutes) set the repository
+# variables CI_RUNNER=self-hosted and STAGING_RUNNER=self-hosted. Use self-hosted runners for PRIVATE repositories only.
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     # __SERVICES__
     env:
       TEST_USER_EMAIL: ${{ secrets.TEST_USER_EMAIL }}
@@ -59,7 +63,7 @@ jobs:
         env: { BASE_URL: "__BASE_URL__", HEALTH_PATH: "__HEALTH_PATH__" }
         run: |
           npm install --no-audit --no-fund
-          npx playwright install --with-deps chromium firefox
+          npx playwright install ${{ vars.CI_RUNNER == '' && '--with-deps' || '' }} chromium firefox
           npx playwright test
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -68,7 +72,7 @@ jobs:
   deploy-staging:
     if: github.event_name == 'push' && github.ref == 'refs/heads/__STAGING__' && vars.STAGING_URL != ''
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.STAGING_RUNNER || 'ubuntu-latest' }}
     env:
       SITE: ${{ vars.STAGING_URL }}
       API: ${{ vars.STAGING_API_URL }}      # optional: only when the API is hosted on a different address than the website
@@ -92,7 +96,7 @@ jobs:
           TEST_USER_PASSWORD: ${{ secrets.TEST_USER_PASSWORD }}
         run: |
           npm install --no-audit --no-fund
-          npx playwright install --with-deps chromium firefox
+          npx playwright install ${{ vars.STAGING_RUNNER == '' && '--with-deps' || '' }} chromium firefox
           npx playwright test --reporter=list,html,json
       - name: Test proof (summary on the run page)
         if: always()
@@ -104,7 +108,7 @@ jobs:
   deploy-live:
     if: github.event_name == 'push' && github.ref == 'refs/heads/__MAIN__' && vars.LIVE_URL != ''
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.STAGING_RUNNER || 'ubuntu-latest' }}
     environment: production        # add "required reviewers" to this environment in GitHub if you want a human OK before live
     env:
       SITE: ${{ vars.LIVE_URL }}
@@ -124,7 +128,7 @@ jobs:
           PLAYWRIGHT_JSON_OUTPUT_NAME: results.json
         run: |
           npm install --no-audit --no-fund
-          npx playwright install --with-deps chromium
+          npx playwright install ${{ vars.STAGING_RUNNER == '' && '--with-deps' || '' }} chromium
           npx playwright test --project=api --project=chromium --grep @smoke --reporter=list,html,json
       - name: Test proof (summary on the run page)
         if: always()
