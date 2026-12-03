@@ -36,6 +36,20 @@ declare -A _ORIG
 for _k in $CONFIG_KEYS; do [ -n "${!_k+x}" ] && _ORIG[$_k]="${!_k}"; done
 load_env_file "$ROOT/config/generated.env"
 load_env_file "$ROOT/config/project.env"
+# Overrides that belong to ONE project live in config/projects/<key>.env (key = owner-repo of the loaded project), so they can never
+# leak into the next project. config/project.env above is only for settings shared by all projects.
+project_key() {
+  local u k n; local -a p
+  u="$(sed -n 's/^REPO_URL=//p' "$ROOT/config/active.env" 2>/dev/null | head -1)"
+  u="${u//\'/}"; u="${u//\"/}"; u="${u%/}"; u="${u%.git}"
+  IFS='/:' read -ra p <<< "$u"
+  n=${#p[@]}
+  if [ "$n" -ge 2 ]; then k="${p[n-2]}-${p[n-1]}"; else k="${p[0]:-}"; fi
+  printf '%s' "${k//[^A-Za-z0-9._-]/_}"
+}
+PROJECT_KEY="$(project_key)"
+PROJECT_ENV_FILE="config/projects/${PROJECT_KEY:-<project>}.env"
+[ -n "$PROJECT_KEY" ] && load_env_file "$ROOT/$PROJECT_ENV_FILE"
 load_env_file "$ROOT/config/active.env"
 load_env_file "$ROOT/.env" export
 for _k in "${!_ORIG[@]}"; do printf -v "$_k" '%s' "${_ORIG[$_k]}"; done

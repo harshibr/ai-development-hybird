@@ -68,8 +68,11 @@ do_staging() {
   if [ -n "$(git status --porcelain)" ]; then
     [ -n "$MSG" ] || MSG="AI: $(git status --porcelain | awk '{print $2}' | head -3 | paste -sd, -)"
     if [ "$GATE" = 1 ]; then
-      info "Running the quality gate (integrity, security, all tests) ..."
-      "$ROOT/scripts/test-integrity.sh" && "$ROOT/scripts/security-check.sh" && "$ROOT/scripts/run-tests.sh" all \
+      # The gate runs the RELATED tests only (the scope declared while working, see run-tests.sh related). The FULL suite runs on
+      # GitHub's runner after the push, and its result decides whether staging is deployed and whether production is allowed.
+      SCOPE_REC="$(sed -n 's/.*"scope":"\([^"]*\)".*/\1/p' "$RUN_DIR/scope.json" 2>/dev/null)"
+      info "Running the quality gate (integrity, security, related tests${SCOPE_REC:+: scope $SCOPE_REC}; GitHub runs the full suite) ..."
+      "$ROOT/scripts/test-integrity.sh" && "$ROOT/scripts/security-check.sh" && "$ROOT/scripts/run-tests.sh" related ${SCOPE_REC:+--scope "$SCOPE_REC"} \
         || die "Gate failed: NOTHING was pushed. Fix the problems above, then run this again."
     else warn "skipping the gate (--skip-gate)"; fi
     git add -A && git commit -q -m "$MSG" || die "commit failed"

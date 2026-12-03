@@ -3,13 +3,15 @@
 config/active.env
 config/generated.env
 config/project.env.previous
+config/projects/*
+!config/projects/.gitkeep
 .run/
 logs/*
 !logs/.gitkeep
 backups/*
 !backups/.gitkeep
-workspace/code/*
-!workspace/code/.gitkeep
+# the loaded project is its own git repository: ignore the whole folder (not just what is inside it), or git adds it as an "embedded repository"
+workspace/code
 deploy/releases/
 node_modules/
 *.log

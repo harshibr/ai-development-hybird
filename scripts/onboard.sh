@@ -60,7 +60,7 @@ normalize() { # strip one pair of quotes, then re-quote safely for our file form
 
 write_generated() { # reads the answer text from $1
   local out="$RUN_DIR/gen.tmp" key line v
-  { echo "# Written by scripts/onboard.sh (Claude read the project). Safe to delete: it is regenerated. Put overrides in config/project.env"; } > "$out"
+  { echo "# Written by scripts/onboard.sh (Claude read the project). Safe to delete: it is regenerated. Put this project's overrides in ${PROJECT_ENV_FILE:-config/projects/<project>.env}"; } > "$out"
   for key in $KEYS; do
     line="$(printf '%s\n' "$1" | grep -E "^$key=" | head -1)"; [ -n "$line" ] || continue
     v="$(normalize "${line#*=}")" || { warn "skipped $key (unsupported quoting)"; continue; }
@@ -81,7 +81,7 @@ for attempt in 1 2 3; do
   if [ -n "$Q" ]; then
     echo "Claude asks: ${Q#QUESTION=}"
     if [ -t 0 ]; then read -r -p "Your answer: " A; ANSWERS="$ANSWERS [Q: ${Q#QUESTION=} A: $A]"; PREV="$ANS"; FEEDBACK=""; continue
-    else die "Needs your input. Put the answer in config/project.env (see the question above) and re-run scripts/onboard.sh"; fi
+    else die "Needs your input. Put the answer in $PROJECT_ENV_FILE (see the question above) and re-run scripts/onboard.sh"; fi
   fi
 
   write_generated "$ANS" || { warn "Claude's answer had no START_CMD"; PREV="$ANS"; FEEDBACK="no START_CMD line was found"; continue; }
@@ -103,4 +103,4 @@ for attempt in 1 2 3; do
 $(tail -25 "$LOG_DIR/app.log" 2>/dev/null)"
   mv "$GEN" "$RUN_DIR/generated.failed" 2>/dev/null
 done
-die "Could not onboard automatically. Set START_CMD / PORT / HEALTH_PATH in config/project.env, see $RUN_DIR/verify.out"
+die "Could not onboard automatically. Set START_CMD / PORT / HEALTH_PATH in $PROJECT_ENV_FILE, see $RUN_DIR/verify.out"

@@ -7,6 +7,7 @@
 # Override for pure docs/refactor work: AIDEV_ALLOW_NO_TESTS=1
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_project
+SELJS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/select-tests.js"   # absolute, before we change directory (also used from .github/ci on GitHub)
 cd "$CODE_DIR"; bad=0; BASE="${AIDEV_BASE:-HEAD}"
 TESTRE='(^|/)(tests?|__tests__|e2e|spec)/|\.(test|spec)\.[jt]sx?$|_test\.(py|go)$|(^|/)test_[^/]*\.py$'
 OTHERRE='\.(md|txt)$|^docs/|^\.github/|package-lock\.json$|\.lock$|(^|/)\.gitignore$|^LICENSE'
@@ -85,6 +86,88 @@ for f in $(git diff --name-only --diff-filter=M "$BASE" | grep -E "$TESTRE" | gr
     warn "$f: $s_gone specific checks removed or changed, only $s_came specific checks added: the test got weaker. Fix the code, not the test."; bad=1
   fi
 done
+# 2e THE TEST MAP (tests/modules.json) decides which tests "related" runs, so it is protected like the tests are:
+#    it may grow, but an 'always' test, a 'shared' file, a module, a module's test or a 'needs' link may not disappear.
+#    Also reported: source files that belong to no module, and tests that no module lists (so the map cannot go stale quietly).
+#    Deliberate shrink (a feature was removed): AIDEV_ALLOW_MAP_SHRINK=1, or the removed test is approved in docs/removed-tests.md.
+MAPF="${TESTS_SUBDIR:-tests}/modules.json"
+if command -v node >/dev/null 2>&1 && [ -f "$MAPF" ]; then
+  old_map="$(git show "$BASE:$MAPF" 2>/dev/null || true)"
+  map_out="$(OLD_MAP="$old_map" APPROVED="$approved" CHANGED="$changed" SUB="${TESTS_SUBDIR:-tests}" node -e '
+    const fs=require("fs"); const sub=process.env.SUB;
+    let nw; try{ nw=JSON.parse(fs.readFileSync(sub+"/modules.json","utf8")); }catch(e){ console.log("BAD the map is not valid JSON"); process.exit(0); }
+    const appr=new Set((process.env.APPROVED||"").split("\n").filter(Boolean));
+    const okRemoved=(t)=>appr.has(sub+"/"+t);
+    if(process.env.OLD_MAP){
+      let old; try{ old=JSON.parse(process.env.OLD_MAP); }catch(e){ old=null; }
+      if(old){
+        const gone=(a,b)=>(a||[]).filter(x=>!(b||[]).includes(x));
+        for(const t of gone(old.always,nw.always)) if(!okRemoved(t)) console.log("BAD removed from always: "+t);
+        for(const p of gone(old.shared,nw.shared)) console.log("BAD removed from shared: "+p);
+        for(const [n,m] of Object.entries(old.modules||{})){
+          const x=(nw.modules||{})[n];
+          if(!x){ console.log("BAD module removed: "+n); continue; }
+          for(const t of gone(m.tests,x.tests)) if(!okRemoved(t)) console.log("BAD test removed from module "+n+": "+t);
+          for(const f of gone(m.files,x.files)) console.log("BAD file removed from module "+n+": "+f+" (it would no longer trigger that module)");
+          for(const d of gone(m.needs,x.needs)) console.log("BAD link removed: "+n+" no longer needs "+d);
+        }
+      }
+    }
+    if(process.env.OLD_MAP){ try{ const o=JSON.parse(process.env.OLD_MAP); for(const p of (nw.ignore||[]).filter(x=>!(o.ignore||[]).includes(x))) console.log("WARN the ignore list grew: "+p+" (files there no longer trigger any test; is that intended?)"); }catch(e){} }
+    const mods=nw.modules||{}; const listed=new Set([...(nw.always||[])]); Object.values(mods).forEach(m=>(m.tests||[]).forEach(t=>listed.add(t)));
+    const under=(f,p)=>{p=p.replace(/\/+$/,"");return f===p||f.startsWith(p+"/");};
+    for(const f of process.env.CHANGED.split("\n").filter(Boolean)){
+      if(/\.spec\.js$/.test(f)&&f.startsWith(sub+"/")){ if(!listed.has(f.slice(sub.length+1))) console.log("WARN test in no module: "+f); continue; }
+      if(f.startsWith(sub+"/")||/\.md$/i.test(f)||f.startsWith("docs/")||f.startsWith(".github/")||/package-lock\.json$|\.lock$|(^|\/)\.gitignore$/.test(f)) continue;
+      const inMod=Object.values(mods).some(m=>(m.files||[]).some(p=>under(f,p))); const sh=(nw.shared||[]).some(p=>under(f,p))||(nw.ignore||[]).some(p=>under(f,p));
+      if(!inMod&&!sh) console.log("WARN source file in no module and not shared (related will run ALL tests): "+f);
+    }' 2>&1)"
+  if [ -n "$map_out" ]; then
+    echo "$map_out" | sed -n 's/^WARN //p' | while IFS= read -r l; do warn "test map: $l"; done
+    if echo "$map_out" | grep -q '^BAD '; then
+      echo "$map_out" | sed -n 's/^BAD //p' | while IFS= read -r l; do warn "test map weakened: $l"; done
+      if [ "${AIDEV_ALLOW_MAP_SHRINK:-0}" = 1 ]; then warn "allowed by AIDEV_ALLOW_MAP_SHRINK=1"; else bad=1; fi
+    fi
+  fi
+fi
+
+# 2f LINKS THE CODE SHOWS: if a file of module A imports a file of module B, the map must say "A needs B", otherwise a change in B
+#    would not re-test A. select-tests.js reads the real imports (JavaScript/TypeScript). Override: AIDEV_ALLOW_MAP_GAPS=1.
+if [ -f "$MAPF" ] && { [ ! -f "$SELJS" ] || ! command -v node >/dev/null 2>&1; }; then
+  warn "test map: link and scope checks SKIPPED ($( [ -f "$SELJS" ] || echo "select-tests.js not found next to this script; re-run scripts/seed-pipeline.sh --force to refresh it" ) $( command -v node >/dev/null 2>&1 || echo "node not found" ))"
+fi
+if command -v node >/dev/null 2>&1 && [ -f "$MAPF" ] && [ -f "$SELJS" ]; then
+  link_out="$(node "$SELJS" "$CODE_DIR" "${TESTS_SUBDIR:-tests}" --check-links 2>&1 || true)"
+  if echo "$link_out" | grep -q '^MISSING='; then
+    echo "$link_out" | sed -n 's/^MISSING=//p' | while IFS= read -r l; do warn "test map is missing a link: $l"; done
+    if [ "${AIDEV_ALLOW_MAP_GAPS:-0}" = 1 ]; then warn "allowed by AIDEV_ALLOW_MAP_GAPS=1"; else bad=1; fi
+  fi
+fi
+
+# 2g SCOPE: before coding, the module the task belongs to is declared with  scripts/run-tests.sh related --scope <module>.
+#    The declaration is recorded with the commit it was made on (.run/scope.json). If source code changed and no scope was declared
+#    for this change, the gate fails (override: AIDEV_ALLOW_NO_SCOPE=1). Files changed OUTSIDE the declared scope are listed for the developer.
+#    Only checked on the developer's server (GitHub has no .run) and only for projects whose map has modules.
+if [ -n "${RUN_DIR:-}" ] && [ -n "$src_changed" ] && command -v node >/dev/null 2>&1 && [ -f "$MAPF" ] && [ -f "$SELJS" ]; then
+  mods_n="$(node -e 'try{console.log(Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).modules||{}).length)}catch(e){console.log(0)}' "$MAPF")"
+  if [ "${mods_n:-0}" -gt 0 ]; then
+    cur_head="$(git rev-parse HEAD 2>/dev/null || echo none)"
+    rec_scope=""; rec_head=""
+    if [ -f "$RUN_DIR/scope.json" ]; then
+      rec_scope="$(sed -n 's/.*"scope":"\([^"]*\)".*/\1/p' "$RUN_DIR/scope.json")"; rec_head="$(sed -n 's/.*"head":"\([^"]*\)".*/\1/p' "$RUN_DIR/scope.json")"
+    fi
+    if [ -z "$rec_scope" ] || [ "$rec_head" != "$cur_head" ]; then
+      warn "no scope was declared for this change. Before working, run: scripts/run-tests.sh related --scope <module> (modules are listed in $MAPF; use --scope any for a change that really spans several)"
+      if [ "${AIDEV_ALLOW_NO_SCOPE:-0}" = 1 ]; then warn "allowed by AIDEV_ALLOW_NO_SCOPE=1"; else bad=1; fi
+    elif [ "$rec_scope" = any ]; then
+      info "scope declared: any (a change that spans several modules)"
+    else
+      info "scope declared: $rec_scope"
+      node "$SELJS" "$CODE_DIR" "${TESTS_SUBDIR:-tests}" --scope "$rec_scope" 2>/dev/null | sed -n 's/^NOTE=\(changed OUTSIDE.*\)/\1/p' | while IFS= read -r l; do warn "$l"; done
+    fi
+  fi
+fi
+
 # 3 quality of the tests themselves (only what this change adds or modifies)
 new_test_files=$( { git diff --name-only --diff-filter=AM "$BASE"; git ls-files --others --exclude-standard; } | sort -u | grep -E "$TESTRE" | grep -vE '(^|/)(helpers/fixtures\.js|playwright\.config\.js|package(-lock)?\.json)$' || true)
 q_bad=0

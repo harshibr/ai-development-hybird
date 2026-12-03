@@ -76,6 +76,7 @@ PY
 # the SAME quality checks we run locally, shipped into the project so GitHub runs them too
 cp "$ROOT/scripts/test-integrity.sh" "$CODE_DIR/.github/ci/integrity.sh"
 cp "$ROOT/scripts/security-check.sh" "$CODE_DIR/.github/ci/security.sh"
+cp "$ROOT/scripts/select-tests.js" "$CODE_DIR/.github/ci/select-tests.js"   # the integrity check reads the code's real imports with it
 cp "$ROOT/templates/ci/wait-deploy.sh" "$ROOT/templates/ci/summary.sh" "$CODE_DIR/.github/ci/"
 chmod +x "$CODE_DIR"/.github/ci/*.sh
 cat > "$CODE_DIR/.github/ci/lib.sh" <<'LIBEOF'

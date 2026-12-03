@@ -37,6 +37,36 @@ rm -f "$CODE_DIR/.gitkeep"; rmdir "$CODE_DIR" 2>/dev/null; mv "$TMP" "$CODE_DIR"
 
 printf '# written by scripts/load-project.sh\nREPO_URL=%s\nBRANCH=%s\n' "$URL" "$REF" > "$ROOT/config/active.env"
 
+# Your overrides for THIS project live in their own file, so they never leak into another project (and are still there when you come back).
+PROJECT_KEY="$(project_key)"; PROJECT_ENV_FILE="config/projects/${PROJECT_KEY:-<project>}.env"
+if [ -n "$PROJECT_KEY" ]; then
+  mkdir -p "$ROOT/config/projects"
+  if [ ! -f "$ROOT/$PROJECT_ENV_FILE" ]; then
+    cat > "$ROOT/$PROJECT_ENV_FILE" <<EOF
+# OVERRIDES FOR THIS PROJECT ONLY ($URL). Written by scripts/load-project.sh; kept when you load another project.
+# scripts/onboard.sh makes Claude read the project and writes the run settings to config/generated.env (regenerated on every load).
+# Anything you set here wins over what Claude generated. Empty values are ignored. Wrap values with spaces in single quotes.
+# This file is only READ as KEY=VALUE text, never executed. Secrets do not belong here: use .env.
+# Settings shared by ALL projects go in config/project.env.
+#START_CMD=
+#INSTALL_CMD=
+#UNIT_TEST_CMD=
+#PORT=
+#HEALTH_PATH=
+#STAGING_URL=
+#STAGING_API_URL=
+#LIVE_URL=
+#LIVE_API_URL=
+#TESTS_SUBDIR=tests
+# Local dev database only: delete the fake test users (and their records). Runs before every local test run.
+#TEST_DATA_CLEAN_CMD=
+EOF
+    ok "Created $PROJECT_ENV_FILE for this project's overrides"
+  else
+    ok "Using your saved overrides for this project: $PROJECT_ENV_FILE"
+  fi
+fi
+
 # Local-only ignores so tool output never gets committed
 printf '%s\n' node_modules/ playwright-report/ test-results/ CLAUDE.local.md >> "$CODE_DIR/.git/info/exclude"
 

@@ -12,8 +12,14 @@ until the developer tells you to, so the work must be complete and tested.
    - API tests:     `tests/api/<resource>.spec.js`   (Playwright request client)
    - browser tests: `tests/e2e/<feature>.spec.js`    (real browser, Chromium + Firefox)
    - bug fix: write a test that reproduces the bug FIRST (it must fail), then fix the code
-4. Run `scripts/run-tests.sh all` (from the server root, two levels above this folder) and fix every failure.
-   Restart the app after code changes with `scripts/app.sh restart`. You can also run `scripts/run-tests.sh e2e --headed`.
+4. WHILE WORKING run the related tests: `scripts/run-tests.sh related --scope <module>` (from the server root, two levels above this folder).
+   It reads the real `git diff`, then runs the tests of every module that changed, the modules those need, the modules that need them,
+   the `always` tests, and every test you added or changed. Anything unknown or shared runs ALL tests. `scripts/run-tests.sh focus <word>`
+   runs only the test files whose path contains that word (quick check of one thing).
+   BEFORE you report, run `scripts/run-tests.sh related --scope <module>` once more on the finished work and fix every failure; report its real counts
+   (unit / API / browser, files run and skipped). Do NOT run `scripts/run-tests.sh all` yourself: run it only when `related` says it is running ALL, or when the
+   developer asks. The FULL suite runs on GitHub's runner after the push (staging deploys only if it passes). Both commands restart the app on the current code first.
+   You can also run `scripts/run-tests.sh e2e --headed`.
 5. Run `scripts/security-check.sh`.
 6. Stop and report what you did and what the tests proved. Do NOT push. The developer decides when (see "Pushing").
 7. For a non-trivial task, first say in two or three lines what you understood and which checks will prove it, and wait for the
@@ -41,9 +47,22 @@ Passing tests are not enough: tests must be able to FAIL. Follow this order ever
    and anything you did NOT test and why. A bug found while testing is reported to the developer in simple words, with the failing test.
    A malformed request must never be able to crash the server.
 
+## The test map (`tests/modules.json`): what "related" means
+- Before coding, say which module the task belongs to and declare it: `scripts/run-tests.sh related --scope <module>` (`--scope any` only for a change that really spans several).
+  `related` refuses to run without a scope, and the gate fails when code changed and no scope was declared for this change. The gate and the run list every file
+  you changed OUTSIDE that module: tell the developer about each one in plain words (why it was needed).
+- The code's real imports are read too: if a file of module A imports a file of module B, A is tested whenever B changes, even if the map forgot it. The gate fails until
+  the `needs` link is added to the map (it prints the exact line).
+- The map lists, per module: its source `files`, its `tests`, and the modules it `needs`. Also `always` (login, health, smoke: run every time),
+  `shared` (a change there runs everything: helpers, config, package files, middleware, entry points) and `ignore` (the project's own unit tests).
+- Whenever you add a feature, a source file or a test file, add it to the map in the same change, and add a `needs` link when the new code uses another module.
+  Read the real imports to find the links; do not guess. A project with no map runs ALL tests: create `tests/modules.json` first (see templates/tests/modules.json).
+- The map may only grow. Removing an `always` test, a `shared` file, a module, a module's test or a `needs` link fails the gate.
+- Related runs are only the fast loop. The push gate and GitHub always run the FULL suite.
+
 ## Pushing: ONLY when the developer says so
 Use `scripts/release.sh` from the server root (the folder two levels above this one). It runs the gate itself (integrity, security,
-all tests), commits, and pushes. Match what the developer says:
+the related tests of your declared scope), commits, and pushes. GitHub's runner then runs the FULL suite. Match what the developer says:
 | Developer says | You run |
 |---|---|
 | "push to staging", "push it", "ship it" | `scripts/release.sh staging -m "<short message>"` |
@@ -73,6 +92,8 @@ Fix only what the developer picks. Every problem gets a failing test FIRST, then
 ## What the gate checks (so you do not learn it by failing)
 - code changes without any new or changed test fail the gate
 - tests may only be added or strengthened: deleting a test, removing assertions, `.skip`, `.only`, `.fixme` fail the gate
+- `tests/modules.json` may only grow; the gate also lists source files and tests that are in no module (add them to the map)
+- a link the code shows (A imports B) that the map lacks fails the gate; a change with no declared scope (`related --scope <module>`) fails the gate
 - every changed check is listed in the gate's report ("Changed checks in ..."); a test that loses more specific checks than it gains fails
 - the one exception is a test of a feature the DEVELOPER removed: only when the developer says so in plain words ("remove X, and I approve deleting its test"),
   add a line to `docs/removed-tests.md` in the project: ``- `tests/e2e/x.spec.js` - why it was removed (approved YYYY-MM-DD)``, then delete or trim that test.
@@ -83,7 +104,11 @@ Fix only what the developer picks. Every problem gets a failing test FIRST, then
 ## Browser test rules
 - `import { test, expect } from '../helpers/fixtures.js'`: tests fail on console errors, uncaught errors and HTTP 5xx. Fix the cause; never hide it.
 - Find elements like a user (`getByRole`, `getByLabel`), not by CSS selectors. Label inputs and buttons (accessibility).
-- Use the `uid` fixture for unique test data. Use `creds` from the fixtures for logins (from `.env`); never hardcode credentials.
+- Use the `uid` fixture for unique test data. Never hardcode credentials.
+- Log in ONLY through `signIn` (browser) and `apiSession` (API) from `tests/helpers/accounts.js`. On the local app and the CI machine they register fresh users;
+  on staging and live they use the PRE-MADE accounts (TEST_USER_*, TEST_USER2_*) and never register. A test that must create a user is tagged `@new-user` in its title
+  (staging skips those). `tests/helpers/app.js` is the one project-specific file (login routes, page selectors): the first time you work on a project, adapt it to the real
+  app and prove it with `tests/api/accounts.spec.js` and a browser login. Do not copy login code into feature tests.
 - Tests tagged `@smoke` in the title must be READ-ONLY: they run against staging and live after a release (live receives ONLY these).
 
 ## Hard rules

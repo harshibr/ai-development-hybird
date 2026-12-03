@@ -1,0 +1,16 @@
+{
+  "_about": "Test map for scripts/run-tests.sh related. 'modules' lists, per part of the app: 'files' (source paths from the project root, a folder covers everything inside), 'tests' (spec files relative to this tests folder) and 'needs' (modules it depends on: they are tested too, and a change in them tests this module too). 'always' tests run every time (login, health, smoke). A change in a 'shared' path runs EVERYTHING; 'ignore' paths never trigger tests (the project's own unit tests run every time anyway). A changed file that is in no module also runs EVERYTHING, so an empty map is safe, just slow. The map may only grow (the gate checks). GitHub always runs the full suite.",
+  "always": [
+    "api/health.spec.js",
+    "e2e/smoke.spec.js"
+  ],
+  "shared": [
+    "tests/helpers",
+    "tests/playwright.config.js",
+    "tests/package.json",
+    "package.json",
+    ".github"
+  ],
+  "ignore": [],
+  "modules": {}
+}
