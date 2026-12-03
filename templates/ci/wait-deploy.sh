@@ -47,7 +47,11 @@ for i in $(seq 1 40); do
   state="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/status" --jq '[.statuses[] | select((.context|test("comment";"i"))|not)] | .[0].state // ""' 2>/dev/null)"
   if [ -z "$state" ]; then
     for id in $(gh api "repos/$GITHUB_REPOSITORY/deployments?sha=$SHA" --jq '.[].id' 2>/dev/null); do
-      state="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" --jq '.[0].state' 2>/dev/null)"
+      # GitHub Actions records its own deployment for a job that has "environment:" (and keeps the failed ones of earlier attempts).
+      # Those say nothing about the host, so skip them: only a record that does not point to an Actions run counts.
+      row="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" --jq '.[0] | "\(.state) \(.log_url // "")"' 2>/dev/null)"
+      case "$row" in *"/actions/runs/"*) continue ;; esac
+      state="${row%% *}"
     done
   fi
   [ -n "$state" ] && seen=1
