@@ -10,7 +10,7 @@ until the developer tells you to, so the work must be complete and tested.
 3. Write tests for EVERYTHING you add or change. They are part of the project and are pushed with it:
    - unit tests: in the project's own test folder and framework
    - API tests:     `tests/api/<resource>.spec.js`   (Playwright request client)
-   - browser tests: `tests/e2e/<feature>.spec.js`    (real browser, Chromium + Firefox)
+   - browser tests: `tests/e2e/<feature>.spec.js`    (real browser; local runs use Chromium for speed, GitHub runs every browser configured in tests/playwright.config.js)
    - bug fix: write a test that reproduces the bug FIRST (it must fail), then fix the code
 4. WHILE WORKING run the related tests: `scripts/run-tests.sh related --scope <module>` (from the server root, two levels above this folder).
    It reads the real `git diff`, then runs the tests of every module that changed, the modules those need, the modules that need them,
@@ -20,6 +20,9 @@ until the developer tells you to, so the work must be complete and tested.
    (unit / API / browser, files run and skipped). Do NOT run `scripts/run-tests.sh all` yourself: run it only when `related` says it is running ALL, or when the
    developer asks. The FULL suite runs on GitHub's runner after the push (staging deploys only if it passes). Both commands restart the app on the current code first.
    You can also run `scripts/run-tests.sh e2e --headed`.
+   STOP RULE: if a test run prints `STOP: N failed test runs in a row`, stop at once. Do not edit more files and do not run the tests again.
+   Report to the developer: what is failing, what you tried, which files you changed, and what you think the cause is. Then wait for their answer.
+   Never change product code that has nothing to do with the task (sockets, hosts, ports, CORS, config) just to make a test pass: report it instead.
 5. Run `scripts/security-check.sh`.
 6. Stop and report what you did and what the tests proved. Do NOT push. The developer decides when (see "Pushing").
 7. For a non-trivial task, first say in two or three lines what you understood and which checks will prove it, and wait for the
@@ -99,7 +102,7 @@ Fix only what the developer picks. Every problem gets a failing test FIRST, then
   add a line to `docs/removed-tests.md` in the project: ``- `tests/e2e/x.spec.js` - why it was removed (approved YYYY-MM-DD)``, then delete or trim that test.
   Never add a line to that file on your own, and never for a test that merely fails or is flaky.
 - no secrets in code, no tracked `.env`, no high/critical dependency vulnerabilities
-- unit + API + browser tests (Chromium and Firefox) must all pass
+- unit + API + browser tests (every browser the project configures; GitHub runs them all) must all pass
 
 ## Browser test rules
 - `import { test, expect } from '../helpers/fixtures.js'`: tests fail on console errors, uncaught errors and HTTP 5xx. Fix the cause; never hide it.

@@ -23,6 +23,11 @@
       "Bash(git diff:*)",
       "Bash(git log:*)"
     ],
+    "ask": [
+      "Bash(scripts/release.sh*--skip-gate*)",
+      "Bash(scripts/release.sh*--no-ci-check*)",
+      "Bash(scripts/release.sh*--yes*)"
+    ],
     "deny": [
       "Edit(/scripts/**)",
       "Edit(/deploy/**)",

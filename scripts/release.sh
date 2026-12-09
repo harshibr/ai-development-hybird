@@ -49,12 +49,19 @@ wait_ci() { # sha
   local sha="$1" i out
   command -v gh >/dev/null && gh auth status >/dev/null 2>&1 || { warn "gh CLI not available/logged in: cannot read GitHub's test result"; return 2; }
   info "Waiting for GitHub's tests on ${sha:0:7} (up to 20 minutes) ..."
+  # A commit can have several runs (more than one workflow, or a re-run). Take the LATEST run of each workflow; the commit is
+  # green only when all of them finished green. One red workflow fails it at once; unfinished ones keep us waiting.
   for i in $(seq 1 120); do
-    out="$(cd "$CODE_DIR" && gh run list --branch "$S" --commit "$sha" --json status,conclusion -q '.[0] | "\(.status) \(.conclusion)"' 2>/dev/null)"
+    out="$(cd "$CODE_DIR" && gh run list --branch "$S" --commit "$sha" --limit 50 --json databaseId,workflowName,status,conclusion -q '
+      group_by(.workflowName) | map(max_by(.databaseId)) |
+      if length == 0 then "none"
+      elif any(.[]; .status == "completed" and .conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral") then "failed"
+      elif any(.[]; .status != "completed") then "pending"
+      else "success" end' 2>/dev/null)"
     case "$out" in
-      "completed success") ok "GitHub's tests passed for ${sha:0:7}"; return 0 ;;
-      completed*) warn "GitHub's tests did NOT pass for ${sha:0:7} ($out). See the Actions tab."; return 1 ;;
-      "") [ "$i" -gt 9 ] && { warn "no GitHub run found for ${sha:0:7} (no workflow, or it did not start)"; return 2; } ;;
+      success) ok "GitHub's tests passed for ${sha:0:7}"; return 0 ;;
+      failed) warn "GitHub's tests did NOT pass for ${sha:0:7}. See the Actions tab."; return 1 ;;
+      ""|none) [ "$i" -gt 9 ] && { warn "no GitHub run found for ${sha:0:7} (no workflow, or it did not start)"; return 2; } ;;
     esac
     sleep 10
   done
@@ -84,7 +91,16 @@ do_staging() {
     fi
     info "No new changes; pushing the commits that are not on GitHub yet"
   fi
-  git ls-remote --exit-code --heads origin "$S" >/dev/null 2>&1 && git pull --no-rebase --no-edit -q origin "$S" 2>/dev/null || { git merge --abort 2>/dev/null; die "GitHub's $S has changes that conflict with yours. Resolve in workspace/code (git pull origin $S), then run this again."; }
+  # Bring in what is already on GitHub's staging. On the very first push the branch does not exist there yet: nothing to pull.
+  if git ls-remote --exit-code --heads origin "$S" >/dev/null 2>&1; then
+    if ! git pull --no-rebase --no-edit -q origin "$S" 2>/dev/null; then
+      if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+        git merge --abort 2>/dev/null
+        die "GitHub's $S has changes that conflict with yours. Resolve in workspace/code (git pull origin $S), then run this again."
+      fi
+      die "Could not get GitHub's '$S' (network or login problem? check: gh auth status). Nothing was pushed."
+    fi
+  fi
   git push -u origin "$S" || die "push failed (check: gh auth status)"
   log_event staging-push "$(git rev-parse HEAD)" "$MSG"
   if [ "$WHAT" = both ]; then ok "Pushed to origin/$S. GitHub now tests it."; else ok "Pushed to origin/$S. GitHub now tests it. Production is NOT touched."; fi

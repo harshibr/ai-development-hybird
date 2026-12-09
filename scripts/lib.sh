@@ -54,7 +54,13 @@ load_env_file "$ROOT/config/active.env"
 load_env_file "$ROOT/.env" export
 for _k in "${!_ORIG[@]}"; do printf -v "$_k" '%s' "${_ORIG[$_k]}"; done
 
-PORT="${PORT:-3000}"
+PORT="${PORT:-3000}"; CONFIG_PORT="$PORT"
+# If BASE_URL is set in the settings, the port is fixed. Otherwise scripts/app.sh may have moved the app to a free port
+# (it records that in .run/app.port while the app runs), and every script follows it.
+BASE_URL_FIXED=""; [ -n "${BASE_URL:-}" ] && BASE_URL_FIXED=1
+if [ -z "$BASE_URL_FIXED" ] && [ -f "$RUN_DIR/app.port" ] && [ -f "$RUN_DIR/app.pid" ] && kill -0 "$(cat "$RUN_DIR/app.pid")" 2>/dev/null; then
+  PORT="$(cat "$RUN_DIR/app.port")"
+fi
 HEALTH_PATH="${HEALTH_PATH:-/}"
 BASE_URL="${BASE_URL:-http://127.0.0.1:$PORT}"
 BACKUP_KEEP="${BACKUP_KEEP:-7}"
@@ -96,6 +102,23 @@ target_url() { # dev | staging | live
     live)    [ -n "${LIVE_URL:-}" ] || die "LIVE_URL is not set (config/project.env)"; echo "$LIVE_URL" ;;
     *) die "unknown target '$1' (dev|staging|live)" ;;
   esac
+}
+
+port_busy() { # port -> 0 when something is listening on it
+  if command -v ss >/dev/null 2>&1; then [ -n "$(ss -ltnH "sport = :$1" 2>/dev/null)" ]
+  else (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; fi
+}
+port_owner() { # port -> "node (pid 123, running in /some/folder)"
+  local info name pid cwd
+  info="$(ss -ltnpH "sport = :$1" 2>/dev/null | sed -n 's/.*users:(("\([^"]*\)",pid=\([0-9]*\).*/\1 \2/p' | head -1)"
+  if [ -z "$info" ]; then echo "another program (its name is not visible to this user)"; return; fi
+  name="${info% *}"; pid="${info#* }"; cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)"
+  echo "$name (pid $pid${cwd:+, running in $cwd})"
+}
+next_free_port() { # port -> the first free port above it (tries 50)
+  local p="$1" i
+  for i in $(seq 1 50); do p=$((p + 1)); port_busy "$p" || { echo "$p"; return 0; }; done
+  return 1
 }
 
 wait_for_http() { # url [seconds]

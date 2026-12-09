@@ -22,19 +22,43 @@ if [ -d "$CODE_DIR/.git" ]; then
     git -C "$CODE_DIR" status --short
     die "workspace/code has uncommitted work. Ship it, or re-run with --force to discard."
   fi
-  "$ROOT/scripts/app.sh" stop >/dev/null 2>&1 || true
-  # Move the old clone aside instead of deleting it.
-  mv "$CODE_DIR" "$ROOT/backups/previous-project-$(date +%Y%m%d-%H%M%S)" && mkdir -p "$CODE_DIR" && touch "$CODE_DIR/.gitkeep"
-  warn "Previous project moved to backups/"
 fi
-rm -f "$ROOT/config/generated.env" "$ROOT/config/active.env"   # settings belong to the previous project
 
-info "Cloning $URL ${REF:+($REF) }into workspace/code"
+# ALL-OR-NOTHING: everything that can fail (clone, rules file, test harness) happens in a temp folder first.
+# Only when that worked is the old project moved aside and the new one put in its place. If anything fails before
+# that point, the project that was loaded stays exactly as it was.
+info "Cloning $URL ${REF:+($REF) }(into a temp folder first)"
 TMP="$ROOT/.run/clone"; [ -e "$TMP" ] && mv "$TMP" "$ROOT/.run/clone.old.$$"
-git clone ${REF:+--branch "$REF"} "$URL" "$TMP" || die "clone failed"
-REF="$(git -C "$TMP" rev-parse --abbrev-ref HEAD)"
-rm -f "$CODE_DIR/.gitkeep"; rmdir "$CODE_DIR" 2>/dev/null; mv "$TMP" "$CODE_DIR"
+trap '[ -n "${TMP:-}" ] && [ -d "$TMP" ] && mv "$TMP" "$ROOT/.run/clone.failed.$$" 2>/dev/null' EXIT
+git clone ${REF:+--branch "$REF"} "$URL" "$TMP" || die "clone failed. Nothing was changed: the loaded project is untouched."
+REF="$(git -C "$TMP" rev-parse --abbrev-ref HEAD)" || die "the clone is not a usable git repository. Nothing was changed."
 
+# Local-only ignores so tool output never gets committed
+printf '%s\n' node_modules/ playwright-report/ test-results/ CLAUDE.local.md >> "$TMP/.git/info/exclude" || die "could not prepare the clone. Nothing was changed."
+# Rules for Claude, inside the project (local only, not committed)
+cp "$ROOT/docs/project-rules.md" "$TMP/CLAUDE.local.md" || die "could not copy the project rules. Nothing was changed."
+# Seed the automated test harness INTO the project, so tests are pushed with the code.
+TESTS_SUBDIR="${TESTS_SUBDIR:-tests}"
+if [ ! -e "$TMP/$TESTS_SUBDIR" ]; then
+  mkdir -p "$TMP/$TESTS_SUBDIR" && cp -r "$ROOT/templates/tests/." "$TMP/$TESTS_SUBDIR/" || die "could not seed the test harness. Nothing was changed."
+  SEEDED=1
+elif [ ! -f "$TMP/$TESTS_SUBDIR/playwright.config.js" ]; then
+  warn "The project already has '$TESTS_SUBDIR/' without our harness. Set TESTS_SUBDIR=<other name> in config/project.env and re-run load-project."
+fi
+
+# ---- the swap: from here the new project replaces the old one
+if [ -d "$CODE_DIR/.git" ]; then
+  "$ROOT/scripts/app.sh" stop >/dev/null 2>&1 || true
+  OLD="$ROOT/backups/previous-project-$(date +%Y%m%d-%H%M%S)"
+  mv "$CODE_DIR" "$OLD" || die "could not move the previous project aside. Nothing was changed."
+  if ! mv "$TMP" "$CODE_DIR"; then mv "$OLD" "$CODE_DIR"; die "could not put the new project in place; the previous project was put back."; fi
+  warn "Previous project moved to backups/"
+else
+  rm -f "$CODE_DIR/.gitkeep"; rmdir "$CODE_DIR" 2>/dev/null
+  mv "$TMP" "$CODE_DIR" || die "could not put the new project in place."
+fi
+trap - EXIT
+rm -f "$ROOT/config/generated.env" "$ROOT/config/active.env"   # settings belong to the previous project
 printf '# written by scripts/load-project.sh\nREPO_URL=%s\nBRANCH=%s\n' "$URL" "$REF" > "$ROOT/config/active.env"
 
 # Your overrides for THIS project live in their own file, so they never leak into another project (and are still there when you come back).
@@ -67,20 +91,7 @@ EOF
   fi
 fi
 
-# Local-only ignores so tool output never gets committed
-printf '%s\n' node_modules/ playwright-report/ test-results/ CLAUDE.local.md >> "$CODE_DIR/.git/info/exclude"
-
-# Rules for Claude, inside the project (local only, not committed)
-cp "$ROOT/docs/project-rules.md" "$CODE_DIR/CLAUDE.local.md"
-
-# Seed the automated test harness INTO the project, so tests are pushed with the code.
-TESTS_SUBDIR="${TESTS_SUBDIR:-tests}"; TEST_DIR="$CODE_DIR/$TESTS_SUBDIR"
-if [ ! -e "$TEST_DIR" ]; then
-  mkdir -p "$TEST_DIR" && cp -r "$ROOT/templates/tests/." "$TEST_DIR/"
-  ok "Seeded browser/API test harness into $TESTS_SUBDIR/ (committed with your first change)"
-elif [ ! -f "$TEST_DIR/playwright.config.js" ]; then
-  warn "The project already has '$TESTS_SUBDIR/' without our harness. Set TESTS_SUBDIR=<other name> in config/project.env and re-run load-project."
-fi
+[ "${SEEDED:-}" = 1 ] && ok "Seeded browser/API test harness into $TESTS_SUBDIR/ (committed with your first change)"
 ok "Loaded $(basename "$URL" .git) on branch $REF"
 
 "$ROOT/scripts/project-report.sh"

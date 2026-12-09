@@ -41,6 +41,16 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      # npm downloads + Playwright browsers are kept between runs (GitHub-hosted runners only: a self-hosted runner keeps its own copy on disk)
+      - name: Restore cached downloads
+        if: ${{ vars.CI_RUNNER == '' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.cache/ms-playwright
+          key: deps-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: deps-${{ runner.os }}-
       # __RUNTIME_SETUP__
       - name: Test integrity (code changes need tests; no test deleted, skipped or weakened)
         env: { BASE: "${{ github.event.pull_request.base.sha || github.event.before }}" }
@@ -64,7 +74,7 @@ jobs:
         working-directory: __TESTS_DIR__
         env: { BASE_URL: "__BASE_URL__", HEALTH_PATH: "__HEALTH_PATH__" }
         run: |
-          npm install --no-audit --no-fund
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
           npx playwright install ${{ vars.CI_RUNNER == '' && '--with-deps' || '' }} chromium firefox
           npx playwright test
       - uses: actions/upload-artifact@v4
@@ -83,6 +93,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - name: Restore cached downloads
+        if: ${{ vars.STAGING_RUNNER == '' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.cache/ms-playwright
+          key: deps-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: deps-${{ runner.os }}-
       # The host (Vercel, Render, Netlify ...) deploys by itself when this branch is pushed. We wait until it runs THIS commit.
       # For a host with no GitHub integration, add your deploy command BEFORE this step (ssh, rsync, a CLI ...).
       - name: Wait for the deploy to finish
@@ -102,7 +121,7 @@ jobs:
           TEST_USER2_EMAIL: ${{ secrets.TEST_USER2_EMAIL }}
           TEST_USER2_PASSWORD: ${{ secrets.TEST_USER2_PASSWORD }}
         run: |
-          npm install --no-audit --no-fund
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
           npx playwright install ${{ vars.STAGING_RUNNER == '' && '--with-deps' || '' }} chromium firefox
           npx playwright test --workers=1 --grep-invert @new-user --reporter=list,html,json
       - name: Test proof (summary on the run page)
@@ -124,6 +143,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - name: Restore cached downloads
+        if: ${{ vars.STAGING_RUNNER == '' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.cache/ms-playwright
+          key: deps-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: deps-${{ runner.os }}-
       - name: Wait for the deploy to finish
         env: { GH_TOKEN: "${{ github.token }}" }
         run: bash .github/ci/wait-deploy.sh "$SITE" "$API" "${{ github.sha }}"
@@ -139,7 +167,7 @@ jobs:
           TEST_USER_EMAIL: ${{ secrets.TEST_USER_EMAIL }}
           TEST_USER_PASSWORD: ${{ secrets.TEST_USER_PASSWORD }}
         run: |
-          npm install --no-audit --no-fund
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
           npx playwright install ${{ vars.STAGING_RUNNER == '' && '--with-deps' || '' }} chromium
           npx playwright test --workers=1 --project=api --project=chromium --grep @smoke --reporter=list,html,json
       - name: Test proof (summary on the run page)

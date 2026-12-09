@@ -6,7 +6,9 @@
 #   focus X  (dev only) only test files whose path contains X
 #   unit   the project's own unit tests (UNIT_TEST_CMD)
 #   api    API tests (Playwright request client)
-#   e2e    browser tests in Chromium + Firefox
+#   e2e    browser tests. Local (dev) runs use LOCAL_BROWSERS (default: chromium only = the fast loop). Staging/live runs and
+#          GitHub's pipeline use every browser (REMOTE_BROWSERS, default: chromium firefox). To run both locally put
+#          LOCAL_BROWSERS="chromium firefox" in config/projects/<project>.env
 #   smoke  read-only browser tests tagged @smoke (the only suite allowed against live)
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_project
@@ -31,6 +33,26 @@ if [ -n "$URL_OVERRIDE" ]; then [ "$TARGET" != dev ] || die "--url needs --targe
 API_URL_USE="$API_OVERRIDE"
 if [ -z "$API_URL_USE" ]; then case "$TARGET" in staging) API_URL_USE="${STAGING_API_URL:-}" ;; live) API_URL_USE="${LIVE_API_URL:-}" ;; esac; fi
 
+# Which browsers: the fast local loop uses one (LOCAL_BROWSERS, default chromium); the real-site targets use all (REMOTE_BROWSERS).
+if [ "$TARGET" = dev ]; then BROWSERS="${LOCAL_BROWSERS:-chromium}"; else BROWSERS="${REMOTE_BROWSERS:-chromium firefox}"; fi
+BPROJ=(); for b in $BROWSERS; do BPROJ+=("--project=$b"); done
+
+# SESSION GUARD. Counts failed local runs in a row (a pass resets it; 'focus' runs do not count). When the count reaches
+# AIDEV_MAX_FAILED_LAPS (default 3) the output tells the agent to STOP and report instead of trying again for hours.
+# A streak older than AIDEV_LAP_WINDOW_MIN minutes (default 120) is forgotten, so yesterday's failures do not carry over.
+STREAK="$RUN_DIR/fail-streak"
+record_result() { # pass|fail
+  [ "$TARGET" = dev ] && [ "$SUITE" != focus ] || return 0
+  local n=0 t=0 now; now="$(date +%s)"
+  [ -f "$STREAK" ] && read -r n t < "$STREAK"
+  [ $((now - ${t:-0})) -gt $(( ${AIDEV_LAP_WINDOW_MIN:-120} * 60 )) ] && n=0
+  if [ "$1" = pass ]; then rm -f "$STREAK"; return 0; fi
+  n=$(( ${n:-0} + 1 )); printf '%s %s\n' "$n" "$now" > "$STREAK"
+  if [ "$n" -ge "${AIDEV_MAX_FAILED_LAPS:-3}" ]; then
+    printf '\n\033[31m✖ STOP: %s failed test runs in a row.\033[0m Do not try again. Stop now and report to the developer: what is failing, what you tried, and what you think the cause is. Wait for their answer.\n' "$n" >&2
+  fi
+}
+
 run_unit() {
   [ -n "${UNIT_TEST_CMD:-}" ] || { warn "no unit tests configured (UNIT_TEST_CMD)"; return 0; }
   info "UNIT tests: $UNIT_TEST_CMD"
@@ -40,9 +62,10 @@ run_unit() {
 prepare_pw() {
   [ -f "$TEST_DIR/playwright.config.js" ] || die "No test harness in $TESTS_SUBDIR/. Re-run scripts/load-project.sh or copy templates/tests"
   [ -d "$TEST_DIR/node_modules" ] || { info "Installing test tooling"; (cd "$TEST_DIR" && npm install --no-audit --no-fund) || die "npm install failed in $TESTS_SUBDIR"; }
-  if [ "$1" = browsers ] && [ ! -f "$RUN_DIR/browsers.ok" ]; then
-    info "Installing Playwright browsers (first time only)"
-    (cd "$TEST_DIR" && npx playwright install chromium firefox) && touch "$RUN_DIR/browsers.ok" || die "browser install failed"
+  # the marker records WHICH browsers are installed, so the install only runs when the list changes
+  if [ "$1" = browsers ] && [ "$(cat "$RUN_DIR/browsers.ok" 2>/dev/null)" != "$BROWSERS" ]; then
+    info "Installing Playwright browsers ($BROWSERS): only when the list changes"
+    (cd "$TEST_DIR" && npx playwright install $BROWSERS) && printf '%s' "$BROWSERS" > "$RUN_DIR/browsers.ok" || die "browser install failed"
   fi
 }
 
@@ -63,8 +86,15 @@ if [ "$TARGET" = dev ] && [ "$SUITE" != unit ]; then
     info "Restarting the app so the tests run against the current code"
     "$ROOT/scripts/app.sh" stop
     sleep 1
-    alive && die "Something still answers on $URL after stopping the app: an old copy was started outside scripts/app.sh. Stop it (check the port with: ss -ltnp), then run again. Testing it would test OLD code."
+    if alive; then
+      [ -n "$BASE_URL_FIXED" ] && die "Something still answers on $URL after stopping the app: $(port_owner "$PORT"). If that is an old copy of this app, stop it, then run again. Testing it would test OLD code."
+      info "Port $PORT is held by $(port_owner "$PORT"); the app will start on a free port instead."
+    fi
     "$ROOT/scripts/app.sh" start || die "cannot start the app"
+  fi
+  # app.sh may have moved the app to a free port: test the app we just started
+  if [ -z "$URL_OVERRIDE" ] && [ -z "$BASE_URL_FIXED" ]; then
+    if [ -f "$RUN_DIR/app.port" ]; then URL="http://127.0.0.1:$(cat "$RUN_DIR/app.port")"; else URL="http://127.0.0.1:$CONFIG_PORT"; fi
   fi
   "$ROOT/scripts/clean-test-data.sh" || true   # local dev database only; removes the fake users earlier runs left behind
 fi
@@ -107,19 +137,20 @@ if [ "$SUITE" = related ] || [ "$SUITE" = focus ]; then
     run_unit
     if [ "$N" -gt 0 ]; then
       FILES=(); while IFS= read -r f; do [ -n "$f" ] && FILES+=("$f"); done <<< "$SEL"
-      run_pw RELATED browsers --project=api --project=chromium --project=firefox "${FILES[@]}"
+      run_pw RELATED browsers --project=api "${BPROJ[@]}" "${FILES[@]}"
     fi
-    [ "$fail" = 0 ] && ok "TESTS PASSED (related: $N of $TOTAL files on $TARGET)" || { echo "✖ TESTS FAILED (related on $TARGET). Report: $TESTS_SUBDIR/playwright-report" >&2; exit 1; }
-    exit 0
+    if [ "$fail" = 0 ]; then record_result pass; ok "TESTS PASSED (related: $N of $TOTAL files on $TARGET)"; exit 0
+    else echo "✖ TESTS FAILED (related on $TARGET). Report: $TESTS_SUBDIR/playwright-report" >&2; record_result fail; exit 1; fi
   fi
 fi
 
 case "$SUITE" in
   unit)  run_unit ;;
   api)   run_pw API none --project=api ;;
-  e2e)   run_pw E2E browsers --project=chromium --project=firefox ;;
+  e2e)   run_pw E2E browsers "${BPROJ[@]}" ;;
   smoke) run_pw SMOKE browsers --project=api --project=chromium --grep @smoke ;;
-  all)   run_unit; run_pw API none --project=api; run_pw E2E browsers --project=chromium --project=firefox ;;
+  all)   run_unit; run_pw API none --project=api; run_pw E2E browsers "${BPROJ[@]}" ;;
 esac
 
-[ "$fail" = 0 ] && ok "TESTS PASSED ($SUITE on $TARGET)" || { echo "✖ TESTS FAILED ($SUITE on $TARGET). Report: $TESTS_SUBDIR/playwright-report" >&2; exit 1; }
+if [ "$fail" = 0 ]; then record_result pass; ok "TESTS PASSED ($SUITE on $TARGET)"
+else echo "✖ TESTS FAILED ($SUITE on $TARGET). Report: $TESTS_SUBDIR/playwright-report" >&2; record_result fail; exit 1; fi
