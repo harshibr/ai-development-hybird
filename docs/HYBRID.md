@@ -74,3 +74,16 @@ Managed settings (`/etc/claude-code/managed-settings.json`) forcing `sandbox.ena
 - A headless run cannot prompt: any command not matching an allow rule is refused (we saw this; skills now say "run commands exactly as written").
 - Sandboxing (`socat`/AppArmor) is not available without elevation, so agents are not OS-confined.
 - Node must be 22 in the shell that launches Claude (Playwright needs 20+); the doctor warns.
+
+## Staging release (Phase 3; reuses scripts/release.sh unchanged)
+Flow: `/aidev:develop` -> final approval -> `aidev complete` (verified `final.patch`) -> `/aidev:release staging` -> human approval -> existing `release.sh staging` -> existing pipeline + Coolify auto-deploy (independent) -> `aidev release-report`.
+
+| Command | Who | What |
+|---|---|---|
+| `aidev release-prep [task] [--fetch]` | orchestrator (no credentials) / human with `--fetch` | Checks: task completed, gate passed, final approval typed in a terminal and still valid, patch hash and fingerprint, platform controls unchanged, project on the staging branch at the task's start commit, no local-only commits, origin/main already in staging, no unrelated/staged changes, patch applies in a throw-away worktree and reproduces the verified fingerprint. Changes nothing. |
+| `aidev approve release-staging [task]` | human, terminal only (`--attest` refused) | Approval bound to the exact request (patch, files, harness blobs, base, staging tip, message). |
+| `aidev release staging [task]` | human, terminal only | Re-fetches, rebuilds the request, requires the approval to match, typed `RELEASE <hash>`. Commits the harness/workflow SEPARATELY (explicit paths), temporarily excludes carried-over install artefacts, applies the patch, checks the file list and fingerprint, then runs `scripts/release.sh staging` (its gate is never skipped) with a temporary `pre-push` guard that refuses any push that is not the approved commits on the approved remote tip (no merges, no other ref). Every step is journalled. |
+| `aidev release staging --recover` | human | Restores the checkout after a failure or kill (or reports that the push did happen). |
+| `aidev release-report [task] [--wait N]` | human (uses `gh`) | CI per workflow, deploy-staging job, staging tests, and the commit the staging health endpoint reports. SUCCESS only if all pass and the commit equals the pushed one. A different, older, or unreported commit is never success; a missing health commit is "unverified" with a proposed fix. Notes "DEPLOYED WITH CI FAILED/PENDING" because Coolify deploys independently (accepted MVP limit). |
+
+Limits: the guard narrows but cannot close the race between the guard's remote check and the push itself; it is also replaced by the project's own `core.hooksPath` hooks for that one push. Local tests use a bare origin, stub gates, a stub `gh` and a local health server: they do not prove real GitHub Actions or Coolify behaviour.

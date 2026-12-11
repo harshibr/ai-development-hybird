@@ -55,7 +55,8 @@ function decideBash(input, st) {
     const am = seg.match(AIDEV_RE);
     if (am) {
       const c = am[1];
-      if (['approve', 'reject', 'controls-accept'].includes(c)) return deny('approvals are the human\'s; agents never run aidev approve/reject/controls-accept');
+      if (['approve', 'reject', 'controls-accept', 'waive'].includes(c)) return deny('approvals are the human\'s; agents never run aidev approve/reject/controls-accept/waive');
+      if (['release', 'release-report'].includes(c)) return deny('releasing and release reports use the human\'s git/GitHub login: they are run by the human in a terminal, never by an agent');
       if (sub && !['status', 'exec', 'env'].includes(c)) return deny(`subagents may only run aidev status/exec/env (the orchestrating skill runs "${c}")`);
     }
     // writes aimed at protected locations

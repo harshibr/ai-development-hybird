@@ -23,9 +23,7 @@
       "Bash(scripts/doctor.sh)",
       "Bash(scripts/load-project.sh *)"
     ],
-    "ask": [
-      "Bash(scripts/release.sh *)"
-    ],
+    "ask": [],
     "deny": [
       "Read(.env)",
       "Read(**/.env)",
@@ -60,7 +58,11 @@
       "Bash(rm -rf *)",
       "Bash(sudo *)",
       "Bash(gh *)",
-      "Bash(docker *)"
+      "Bash(docker *)",
+      "Bash(node scripts/aidev.js release *)",
+      "Bash(node scripts/aidev.js release-report*)",
+      "Bash(node scripts/aidev.js waive *)",
+      "Bash(scripts/release.sh *)"
     ]
   },
   "hooks": {

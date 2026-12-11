@@ -645,7 +645,9 @@ function exportPatch(st) { // nothing is ever committed, so the work lives only 
   const patch = git(d.code, ['diff', 'HEAD', '--binary'], { raw: true }).stdout || '';
   for (const f of untracked) git(d.code, ['reset', '-q', '--', f], { allowFail: true, raw: true }); // undo intent-to-add: the worktree is left exactly as it was
   const pf = path.join(d.task, 'final.patch'); writeAtomic(pf, patch);
-  const rec = { exportedAt: now(), baseSha: st.baseSha, branch: st.branch, patchSha256: sha(patch), bytes: patch.length, fingerprint: treeFingerprint(d.code), files: [...git(d.code, ['diff', 'HEAD', '--name-only']).split('\n').filter(Boolean), ...untracked].sort() };
+  const ph = st.project && st.project.head; let snapshot = []; // what the loaded project had on top of its commit when the task started (test harness, workflow, install artefacts)
+  if (ph && st.baseSha) snapshot = git(PROJECT, ['diff', '--name-only', '--diff-filter=AM', ph, st.baseSha], { allowFail: true }).split('\n').filter((f) => f && !NOISE.test(f)).map((f) => ({ path: f, blob: git(PROJECT, ['rev-parse', `${st.baseSha}:${f}`], { allowFail: true }) }));
+  const rec = { exportedAt: now(), projectHead: ph || null, snapshot, baseSha: st.baseSha, branch: st.branch, patchSha256: sha(patch), bytes: patch.length, fingerprint: treeFingerprint(d.code), files: [...git(d.code, ['diff', 'HEAD', '--name-only']).split('\n').filter(Boolean), ...untracked].sort() };
   writeJSON(path.join(d.task, 'recover.json'), rec); return rec;
 }
 function applyPatchClean(st, into, rec) { // apply the patch to a CLEAN checkout of the baseline; returns the resulting fingerprint
@@ -759,5 +761,6 @@ async function main(argv) {
   if (!fn) { console.error(`aidev commands: ${Object.keys(C).join(' ')}`); process.exit(2); }
   try { await fn(parseArgs(argv.slice(1))); } catch (e) { if (e instanceof Fail) { console.error('aidev: ' + e.message); process.exit(1); } throw e; }
 }
+module.exports = { git, fail, readJSON, writeJSON, writeAtomic, recordApproval, activeId, PROJECT, NOISE, now, exportPatch, applyPatchClean, INFRA_ERR, isolationProblems, effectiveConfig, ROOT, AIDEV, FULL, LIGHT, WORKING, WAITING, TERMINAL, stagesOf, activeState, loadState, saveState, evaluateGate, judgeBaseline, classifyFailure, treeFingerprint, controlsManifest, validApproval, taskDir, dirs, sha, nextHint, CONTROL_DIRS, CONTROL_FILES, PROTECTED_IN_CODE, testsSubdir, C, main };
+require('./aidev-release.js')(module.exports);
 if (require.main === module) main(process.argv.slice(2));
-module.exports = { exportPatch, applyPatchClean, INFRA_ERR, isolationProblems, effectiveConfig, ROOT, AIDEV, FULL, LIGHT, WORKING, WAITING, TERMINAL, stagesOf, activeState, loadState, saveState, evaluateGate, judgeBaseline, classifyFailure, treeFingerprint, controlsManifest, validApproval, taskDir, dirs, sha, nextHint, CONTROL_DIRS, CONTROL_FILES, PROTECTED_IN_CODE, testsSubdir, C, main };

@@ -1,36 +1,63 @@
-# Deployment integration plan (PROPOSAL ONLY: nothing here is implemented or executed)
+# Hybrid release integration plan, staging MVP (APPROVED; implemented and locally validated with simulations only, see docs/HYBRID.md)
 
-Goal workflow: local dev + test -> human staging approval -> commit + push to staging -> GitHub Actions mandatory tests -> failure blocks deploy -> success lets Coolify deploy staging -> verify the exact deployed commit -> staging API + browser tests -> staging report -> SEPARATE production approval -> deploy production -> read-only smoke tests -> rollback.
+Decisions (from the owner): keep the existing architecture. Coolify keeps auto-deploying the staging branch on push; GitHub Actions tests and the Coolify deploy may run independently. No API-triggered deploys, no CI-before-deploy redesign, no production/rollback changes (kept, not executed).
 
-## What exists today (read from templates/pipeline.yml, scripts/release.sh; deployment scripts are human-run only, agents are blocked by the hook)
-- `release.sh staging|production|both|rollback`, `--skip-gate` and `--no-ci-check` exist as plain CLI flags; `both` bundles the staging and production decisions into one command.
-- `pipeline.yml`: `test` job, then `deploy-staging` (needs `test`, only if repo variable `STAGING_URL` is set) and `deploy-live` (needs `test`, only if `LIVE_URL` is set, `environment: production`). The jobs WAIT for the host to deploy (`wait-deploy.sh`) and then test; they do not trigger the deploy.
-- Coolify appears only in a comment. Nothing stops Coolify's own "auto deploy on push" from deploying a commit whose tests have not run or have failed.
+Workflow: onboard -> `/aidev:develop` (all local gates) -> human final approval -> `complete` (verified `final.patch`) -> **`/aidev:release staging`** (new) -> human staging-release approval (typed in terminal) -> existing `release.sh staging` commits and pushes -> existing pipeline tests -> Coolify auto-deploys -> existing post-deploy wait and staging tests -> **release report** (new).
 
-## Gaps against the required workflow
-1. **Coolify can bypass the tests.** `needs: test` only gates the waiting job, not the host. This is the main risk.
-2. Staging/production jobs are silently skipped when `STAGING_URL`/`LIVE_URL` are unset, and a skipped deploy is counted as success by the wait logic.
-3. `wait-deploy.sh` accepts a deployment that is "ahead", only warns when it cannot prove the commit, and `EXPECT_COMMIT` is not enforced; health path is hard-coded.
-4. No machine-checkable human approval for a release (only prompts); `--skip-gate`, `--no-ci-check` and `both` can weaken or merge approvals.
-5. No branch protection or required reviewers configured on `production`; no staging verification report artifact; no automatic rollback after a failed live smoke test; `backup.sh` is local-only with no restore, not wired into release.
-6. `curl` is not in the agent hook's forbidden list, so an agent could call a Coolify API; deployment credentials must never be reachable by agents.
+## 1. What can be reused WITHOUT modification
+| Existing piece | Use |
+|---|---|
+| `scripts/release.sh staging` | The only thing that commits and pushes. Already runs integrity + security + related tests (the declared scope) before committing, pulls GitHub's staging, refuses to push on conflict, logs to `logs/releases.log`. Never called with `--skip-gate`. |
+| `scripts/branch-setup.sh` | Puts `workspace/code` on the staging branch (ff-only, syncs main). Called by `release.sh`. |
+| `scripts/seed-pipeline.sh` + `templates/pipeline.yml`, `templates/ci/*` | Generates the project's workflow (`test` job on the configured runner incl. self-hosted `CI_RUNNER`, `deploy-staging` job: waits for the host, runs full API+browser tests on staging, uploads report and a summary). Unchanged. |
+| `scripts/connect-hosting.sh` | Sets `STAGING_URL`/`STAGING_API_URL` repo variables (human-run, one time). Unchanged. |
+| `wait-deploy.sh` | Waits until the API's `/api/health` reports the pushed commit (or a later one) and the host reports success. Reused as is. |
+| `release.sh production / rollback`, `backup.sh`, `blue-green.sh` | Preserved, never invoked by the hybrid layer. |
+| `wait_ci` in `release.sh` | Reads the latest GitHub run per workflow for an exact commit; reused by calling `release.sh`'s logic through `gh` in the report step (same query). |
 
-## Proposed design
-1. **Make GitHub Actions the only deployer.** In Coolify turn OFF auto-deploy for the staging and production applications. The pipeline, after `test` passes, calls Coolify's deploy API/webhook (token stored as an environment secret of the `staging` / `production` GitHub environments, never in the repo, never in `.env` of this workshop).
-2. **Gate order in `pipeline.yml`** (new jobs, `needs:` chain): `test` -> `deploy-staging` (trigger Coolify) -> `verify-staging-commit` -> `staging-api-browser-tests` -> `staging-report` (uploaded artifact + job summary) -> `deploy-production` (environment `production` with REQUIRED REVIEWERS = the separate human approval) -> `verify-production-commit` -> `production-smoke` (read-only `@smoke` only) -> on failure `rollback-production`.
-3. **Fail closed when unconfigured:** a missing `STAGING_URL` / `LIVE_URL` / Coolify secret fails the run with a clear message instead of skipping; the wait step counts `skipped` as failure.
-4. **Exact-commit verification:** the app exposes its commit SHA (build-time env, e.g. `/api/health` or `/version`); `wait-deploy.sh` requires equality with `github.sha` (not "ahead"), with a timeout, and `HEALTH_PATH` read from the project config instead of hard-coded.
-5. **Approvals:** staging release approval = `aidev approve release-staging` (typed in the human's terminal, hash-bound to the exact diff/commit); production approval = the GitHub `production` environment reviewer click, independent of the staging one. Remove `both`, and make `--skip-gate` / `--no-ci-check` refuse unless a human-approved waiver exists (same mechanism as `waive`).
-6. **GitHub settings (human, one-time):** branch protection on `staging` and `main` (require the `test` check, no force-push, no direct push to `main`); required reviewers on the `production` environment; deploy secrets scoped to environments.
-7. **Rollback and backup:** before production deploy, run a DB dump (`DB_DUMP_CMD` from onboarding) as a pipeline step stored as an artifact; rollback job redeploys the previous good SHA (tag `staging-ok` created when staging verification passes, not only at promotion); document that DB restore is a manual, human-approved step.
-8. **Agents stay out:** add `curl`/`wget` to the hook's forbidden commands for agent roles, keep `release.sh`, `connect-hosting.sh`, `branch-setup.sh` human-only; deployment tokens never present in the agent environment.
+## 2. What is missing (the hybrid-to-release bridge)
+1. **Nothing ties `release.sh` to a verified task.** It commits `git add -A` of whatever is in `workspace/code`, including unrelated edits and the seeded test harness. Verified work currently lives only in `final.patch` (the worktree is removed).
+2. **No application of the patch to the staging checkout** with a check that it matches the approved fingerprint and touches nothing else.
+3. **No release-specific human approval** hash-bound to (task, patch hash, base commit, target branch).
+4. **No honest report.** `release.sh staging` ends at "GitHub now tests it". Nothing reports the CI result, the Coolify deployment, or whether the deployed commit equals the pushed one. `wait-deploy.sh` accepts "ahead" and only *warns* when the API reports no commit, and `deploy-staging` is skipped silently when `STAGING_URL` is unset; both must be reported as **unverified**, never as success.
 
-## Verification of the design (before any real use)
-- Run against a throwaway GitHub repo and a Coolify test application only (no production credentials): (a) push with a failing test and confirm Coolify does NOT deploy; (b) push with passing tests and confirm deploy of the exact SHA; (c) confirm a manual Coolify "deploy" button / push webhook cannot deploy staging while auto-deploy is off; (d) force a smoke failure and confirm rollback; (e) confirm the production job waits for a reviewer.
-- Add unit tests for the new `wait-deploy.sh` rules and for the release-approval binding.
+## 3. Design (minimal)
+New CLI commands in `scripts/aidev.js` plus one skill. All shell logic stays in the existing scripts.
 
-## Needs your decision before implementation
-1. Is Coolify reachable only from your self-hosted runner, or from GitHub-hosted runners (decides how the pipeline calls it)?
-2. Are you willing to disable Coolify auto-deploy and use API-triggered deploys? (This is the only reliable way to guarantee the tests cannot be bypassed.)
-3. Which person/team is the production reviewer?
-4. Approve implementing the changes above in this repo (templates and scripts) as a first step, with no contact to real GitHub, Coolify or hosting.
+- `aidev release-prep` (agent- and human-runnable, no credentials, no network):
+  - refuses unless the task is `completed`, the gate passed, final approval is valid and bound to the current report, and `final.patch` hash equals `recover.json` (and the recorded fingerprint);
+  - checks `workspace/code` is on the staging branch with no changes except the known harness (list recorded at load time); `git apply --check` of the patch (no 3-way, no overwrite); on success applies it and verifies the resulting tree equals the approved tree for the patch's files; writes `release-request.json` (task, patch sha256, files, base sha, staging tip, commit message `AI: <task title> [aidev <task id>]`);
+  - on any failure leaves `workspace/code` untouched (it applies to a temporary worktree first, then transfers the patch only after the check passes).
+- `aidev approve release-staging`: the existing typed-phrase mechanism, hash = request file. Any change to the patch or to the staging tip invalidates it (re-run prep).
+- `aidev release staging` (**human terminal only**, TTY required, never available to agents; the hook already denies `release.sh`, `gh`, `git push`): re-validates everything above, confirms `git status` contains exactly the patch files plus the harness, then runs the existing `scripts/release.sh staging -m "<message>"` (no `--skip-gate`). Credentials stay in the human's own `gh`/git session; agents never see them.
+- `aidev release-report` (read-only, uses `gh` in the human's terminal or CI token): for the pushed SHA reports (a) GitHub Actions per workflow/job (test, deploy-staging) with result, (b) deployment status as seen by GitHub, (c) `STAGING_API_URL/api/health` commit vs the pushed SHA: `verified` only on equality, `ahead` shown as such, `no commit reported` or no `STAGING_URL` = **unverified**, (d) staging test result from the `deploy-staging` job. Overall status is `success` only if CI passed, the deploy-staging job ran (not skipped) and passed, and the commit is verified; anything else is `failed` / `incomplete` with the reason. Writes `release-report.md` into the task folder.
+- Skill `/aidev:release staging` (user-invocable only, `disable-model-invocation`): runs `aidev release-prep`, shows request and diff, tells the human to run the two terminal commands, and after the push runs `aidev release-report` and presents it. It never runs `release.sh`.
+- Coolify auto-deploy stays as is. **Accepted limitation, always printed in the report:** staging may be deployed before or even if GitHub tests fail; the report states which happened and flags "deployed with failing/pending CI" in red. No automatic rollback; the human decides (`release.sh rollback staging`, shown as a suggestion, not run).
+
+## 4. How the required guarantees are met
+| Requirement | Mechanism |
+|---|---|
+| Only verified, approved tasks release | `release-prep` and `release staging` both re-check task `completed`, gate PASS, valid final approval. |
+| Saved patch = approved implementation | Patch sha256 and tree fingerprint recorded at `complete`; re-verified at prep and at release. |
+| No overwrite of unrelated changes | Clean-tree check (except harness), `git apply --check` without 3-way, final `git status` must equal the patch file list. |
+| Local verification failures block release | `release.sh` still runs integrity, security, related tests; hybrid gate already blocks `complete`. |
+| Human approval before commit/push | Separate `release-staging` approval typed in a terminal; release command requires TTY. |
+| Existing GitHub Actions and Coolify unchanged | No change to templates, pipeline, hosting settings. |
+| Staging checks the expected commit | `release-report` compares health-reported commit to the pushed SHA. |
+| Failures clearly reported; never a false success | Tri-state per check (passed / failed / unverified), overall success only when all are passed. |
+
+## 5. Files to modify / add
+- `scripts/aidev.js`: add `release-prep`, `release` (wrapper), `release-report`, `release-staging` approval kind (about 250 lines).
+- `scripts/aidev-hook.js`: deny `aidev release` for agents (like `approve`); allow `release-prep` and `release-report` for the orchestrator.
+- `plugin/aidev/skills/release/SKILL.md`: new, about 40 lines.
+- `.claude/settings.json`: allow `node scripts/aidev.js release-prep`/`release-report`; keep `release.sh` on ask/deny for agents.
+- `test/aidev-release.test.js`: new (against a local bare git "origin" and a stubbed `gh`; no network).
+- `docs/HYBRID.md`: short section. No change to `release.sh`, `branch-setup.sh`, `seed-pipeline.sh`, `connect-hosting.sh`, templates, backup or rollback.
+
+## 6. Estimate
+About 1 working day: 3 to 4 hours for the three commands and hook/skill changes, 2 to 3 hours for tests with a local bare origin and stub `gh`, 1 to 2 hours for an end-to-end dry run. A real staging run depends on item (1) below.
+
+## 7. Questions that need your approval
+1. **First real run:** I propose validating everything locally with a bare-git origin and a stubbed `gh` (no GitHub, no Coolify). A true end-to-end staging test needs a real throwaway GitHub repository with the pipeline, your self-hosted runner and a Coolify staging app. Do you want me to prepare that run later, with you executing the push yourself?
+2. **Harness and pipeline files:** the first release of a newly loaded project would also commit the seeded `tests/` harness and `.github/` workflow (as `release.sh` already does today). Confirm that is acceptable for the first staging push, or say you prefer them committed separately.
+3. **Report location of the Coolify health commit:** does your staging API's `/api/health` return a `commit` field? If not, the report will always say "unverified" for the deployed commit until the app (not the platform) is changed to expose it.
