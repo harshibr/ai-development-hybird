@@ -1,0 +1,11 @@
+{
+  "name": "mern-todo-demo",
+  "private": true,
+  "description": "Disposable MERN demo app (MongoDB, Express, React, Node) used to validate the aidev workflow.",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "build": "npm --prefix client run build",
+    "start": "node server/index.js",
+    "test": "node --test server/test/*.test.js"
+  }
+}

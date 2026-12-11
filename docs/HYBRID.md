@@ -1,0 +1,55 @@
+# Hybrid layer: how it works and what it can and cannot enforce
+
+AI decides and develops. Automation verifies and enforces. Humans approve.
+This repo is a copy (history preserved, remote removed) of `ai-development-system`. The existing shell automation is unchanged in behaviour; a Claude Code plugin and a small Node CLI orchestrate it.
+
+## Launch and use
+
+```bash
+cd /home/harshibr/projects/ai-development-hybrid
+claude --plugin-dir ./plugin/aidev          # session-only plugin load; nothing global is touched
+/aidev:onboard <repo-url-or-local-git-path>  # loads + onboards the project, then YOU approve the discovered commands
+/aidev:develop [--light] [--no-ui] <requirement>
+/aidev:test      /aidev:review               # also callable on their own for the active task
+```
+Human steps are typed by you in a normal terminal (they need a TTY):
+`node scripts/aidev.js approve onboarding|spec|plan|final`, then `node scripts/aidev.js complete`.
+Status any time: `node scripts/aidev.js status`; after an interruption: `node scripts/aidev.js resume`.
+Hooks and permissions live in `.claude/settings.json` (active for any session started in this folder, with or without the plugin).
+
+## Workflow (stages are persisted in `.aidev/tasks/<id>/state.json`)
+`created → research → spec → ⏸ spec approval → plan → ⏸ plan approval → tests (worktree created) → baseline → implement → verify → review → ⏸ final approval → completed`
+`--light` skips the research and plan documents (one spec approval). Every mandatory check is identical in both.
+
+* The planner is read-only; the **orchestrating skill persists** spec/plan/research with `aidev save`.
+* **Baseline verification** (`aidev baseline-verify`): the tester's files are frozen and hashed; a *separate* checkout of the baseline commit gets exactly those files; they run through `scripts/run-tests.sh` in their own runtime namespace; every failure is classified. Only assertion failures about the missing behaviour count (`red_for_expected_reason`); ECONNREFUSED, missing module, syntax error, timeouts, browser launch errors etc. are `inconclusive`; a behaviour test that passes is `rejected`. The same hashed files are re-run after implementation; if they change, the baseline is invalid and must be redone.
+* **Verify** (`aidev verify`): new tests, full regression, `test-integrity.sh`, `security-check.sh`, browser tests, control-file check. Each result is one of `passed | failed | skipped | not_executed | not_applicable | inconclusive`; only `passed` satisfies a mandatory check (`browser` may be `not_applicable` only if `--no-ui` was declared at init).
+* **Gate** (`aidev gate`, enforced by `aidev complete`): every mandatory item passed, evidence fingerprint equals the current code, review approved for that same fingerprint, control files unchanged, final report approved by a human.
+* Nothing in the workflow commits, pushes or deploys. `scripts/release.sh`, `deploy/`, backup/rollback remain untouched and human-run.
+
+## Isolation
+* Per task: git worktree + branch (`aidev/<id>`), app port, DB port, DB folder, logs, run state (`AIDEV_CODE_DIR/RUN_DIR/LOG_DIR`, `PORT`, `AIDEV_DB_PORT`, `AIDEV_DB_DIR` exported to the existing scripts via `lib.sh`). One active task at a time (parallel tasks deferred).
+* `AIDEV_NO_DOTENV=1`: tasks never load `.env`; synthetic `*.example.test` values are exported. `aidev init` refuses a project whose START_CMD / clean / dump commands use fixed DB ports or paths (`isolationProblems`).
+* Commands onboarding derived from a repository are untrusted until a human approves them (`aidev onboard-review` / `approve onboarding`); the approval is bound to a hash of the generated config. The onboarding model call runs with secrets removed from its environment and `.env`/key files unreadable.
+* The baseline snapshot is a dangling commit of the loaded project's working state (the seeded test harness is uncommitted by design), created without touching any ref or index of the project.
+
+## Enforcement levels (read this before trusting it)
+
+| Control | Level |
+|---|---|
+| `aidev complete` refuses when the gate fails; gate re-hashes tests, control files and the code tree | **Enforced by code** for everything that goes through the CLI. Not tamper-proof: state/evidence are plain files owned by the same OS user; someone who edits them directly can forge a pass. |
+| Edit/Write role + stage rules, protected paths (scripts, config, plugin, `.claude`, `.aidev` state, test controls, frozen tests) | **Enforced** for Claude Code's Edit/Write tools via a PreToolUse hook (blocks the call). The hook fails *open* on its own crash. |
+| Bash command rules (no git mutation, no release/deploy/gh/sudo/docker, no inline `node -e`/`bash -c`, no writes to protected paths, subagents cannot drive `aidev`) | **Best-effort**: command *pattern* matching. A script file that does the forbidden thing can evade it. Detective backstops: control-file manifest hash, frozen-test hash, protected-file diff and `HEAD == baseSha` check at the gate. |
+| `permissions` allow/deny in `.claude/settings.json` | Enforced by Claude Code for its own tools; Bash deny rules are prefix patterns (same limits as above). Node/Python/`npx` blanket allows were removed. |
+| Subagent `tools:` lists (researcher/planner/reviewer have no Edit/Write/Bash) | Enforced by Claude Code for that subagent. Plugin agents cannot carry their own hooks/permissionMode, so role rules come from the project hook (uses the `agent_type` field). **Not** a security boundary against a determined actor. |
+| Human approvals | `approve` needs a TTY and a typed phrase bound to the document hash; `--attest` records a chat-attested approval and is labelled as such in the report. Local approval files are **not tamper-proof**. Agents are blocked from running `approve` by the hook only. |
+| Stop hook | Stage-aware and loop-safe: never blocks at approval/blocked/paused/planning stages or when `stop_hook_active`; at most two nudges per working stage; SubagentStop never blocks. |
+| Real OS-level separation (sandbox with `bubblewrap`+`socat`, AppArmor profile, separate OS user owning approvals, managed settings, protected GitHub branches, signed approvals) | **Not implemented** (needs elevated permissions / out of scope for the local MVP). Proposed for later: see below. |
+
+### Optional future proposal (not installed, needs review)
+Managed settings (`/etc/claude-code/managed-settings.json`) forcing `sandbox.enabled`, `allowUnsandboxedCommands:false`, and the deny rules above so projects cannot loosen them; a separate OS user owning `.aidev/approvals`; branch protection on the new private GitHub repo with required checks. Not done: it affects other sessions and needs elevated rights.
+
+## Known limits
+* `agent_type` for role rules depends on Claude Code passing it in hook input; if absent the orchestrator rules apply (stricter).
+* Playwright's non-Chromium browsers are not part of local verification (chromium only, the existing LOCAL_BROWSERS default).
+* Only one task at a time; the test map (`tests/modules.json`) and mutation testing are untouched / deferred.

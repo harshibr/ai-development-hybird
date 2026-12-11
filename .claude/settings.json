@@ -5,46 +5,75 @@
       "Read",
       "Glob",
       "Grep",
-      "Bash(npm:*)",
-      "Bash(npx:*)",
-      "Bash(node:*)",
-      "Bash(python3:*)",
-      "Bash(pytest:*)",
-      "Bash(ls:*)",
-      "Bash(mkdir:*)",
-      "Bash(cat:*)",
-      "Bash(scripts/run-tests.sh:*)",
-      "Bash(scripts/release.sh:*)",
-      "Bash(scripts/explore.sh:*)",
-      "Bash(scripts/repair.sh:*)",
-      "Bash(scripts/app.sh:*)",
+      "Bash(node scripts/aidev.js *)",
+      "Bash(scripts/run-tests.sh *)",
+      "Bash(scripts/app.sh *)",
       "Bash(scripts/security-check.sh)",
-      "Bash(git status:*)",
-      "Bash(git diff:*)",
-      "Bash(git log:*)"
+      "Bash(scripts/test-integrity.sh)",
+      "Bash(scripts/explore.sh *)",
+      "Bash(npm install *)",
+      "Bash(npm ci)",
+      "Bash(npm test *)",
+      "Bash(npm run *)",
+      "Bash(npx playwright *)",
+      "Bash(ls *)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)"
     ],
     "ask": [
-      "Bash(scripts/release.sh*--skip-gate*)",
-      "Bash(scripts/release.sh*--no-ci-check*)",
-      "Bash(scripts/release.sh*--yes*)"
+      "Bash(scripts/release.sh *)"
     ],
     "deny": [
+      "Read(.env)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
       "Edit(/scripts/**)",
       "Edit(/deploy/**)",
       "Edit(/config/**)",
       "Edit(/templates/**)",
       "Edit(/docs/**)",
+      "Edit(/plugin/**)",
+      "Edit(/test/**)",
       "Edit(/.claude/**)",
       "Edit(/CLAUDE.md)",
-      "Edit(/workspace/code/.github/**)",
-      "Edit(/workspace/code/tests/playwright.config.js)",
-      "Edit(/workspace/code/tests/helpers/fixtures.js)",
-      "Bash(git commit:*)",
-      "Bash(git push:*)",
-      "Bash(git reset:*)",
-      "Bash(git checkout:*)",
-      "Bash(rm -rf:*)",
-      "Bash(sudo:*)"
+      "Edit(/workspace/**)",
+      "Edit(/.aidev/tasks/*/state.json)",
+      "Edit(/.aidev/tasks/*/evidence/**)",
+      "Edit(/.aidev/tasks/*/testset.json)",
+      "Edit(/.aidev/tasks/*/baseline/**)",
+      "Edit(/.aidev/tasks/*/code/.github/**)",
+      "Edit(/.aidev/tasks/*/code/tests/playwright.config.js)",
+      "Edit(/.aidev/tasks/*/code/tests/helpers/fixtures.js)",
+      "Edit(/.aidev/tasks/*/code/tests/package.json)",
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(git reset *)",
+      "Bash(git checkout *)",
+      "Bash(git switch *)",
+      "Bash(git merge *)",
+      "Bash(git rebase *)",
+      "Bash(git worktree *)",
+      "Bash(node scripts/aidev.js approve *)",
+      "Bash(rm -rf *)",
+      "Bash(sudo *)",
+      "Bash(gh *)",
+      "Bash(docker *)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [ { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/aidev-hook.js\"" } ] }
+    ],
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/aidev-hook.js\"" } ] }
+    ],
+    "SubagentStop": [
+      { "hooks": [ { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/aidev-hook.js\"" } ] }
+    ],
+    "SessionStart": [
+      { "hooks": [ { "type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/scripts/aidev-hook.js\"" } ] }
     ]
   }
 }

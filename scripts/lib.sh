@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Shared helpers. Source from every script:  source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-CODE_DIR="$ROOT/workspace/code"
-RUN_DIR="$ROOT/.run"
-LOG_DIR="$ROOT/logs"
+# HYBRID: a development task (scripts/aidev.js) runs every script against its own git worktree and its own runtime folders by
+# exporting AIDEV_CODE_DIR / AIDEV_RUN_DIR / AIDEV_LOG_DIR. Without them nothing changes: the original single-workspace behaviour.
+CODE_DIR="${AIDEV_CODE_DIR:-$ROOT/workspace/code}"
+RUN_DIR="${AIDEV_RUN_DIR:-$ROOT/.run}"
+LOG_DIR="${AIDEV_LOG_DIR:-$ROOT/logs}"
 mkdir -p "$RUN_DIR" "$LOG_DIR" "$ROOT/workspace" "$ROOT/backups"
 
 info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -51,7 +53,7 @@ PROJECT_KEY="$(project_key)"
 PROJECT_ENV_FILE="config/projects/${PROJECT_KEY:-<project>}.env"
 [ -n "$PROJECT_KEY" ] && load_env_file "$ROOT/$PROJECT_ENV_FILE"
 load_env_file "$ROOT/config/active.env"
-load_env_file "$ROOT/.env" export
+[ -n "${AIDEV_NO_DOTENV:-}" ] || load_env_file "$ROOT/.env" export   # HYBRID: tasks never load real secrets; aidev exports synthetic values instead
 for _k in "${!_ORIG[@]}"; do printf -v "$_k" '%s' "${_ORIG[$_k]}"; done
 
 PORT="${PORT:-3000}"; CONFIG_PORT="$PORT"
@@ -92,7 +94,7 @@ if [ -d "$CODE_DIR" ]; then
 fi
 
 require_project() {
-  [ -d "$CODE_DIR/.git" ] || die "No project loaded in workspace/code. Run: scripts/load-project.sh <repo-url>"
+  [ -e "$CODE_DIR/.git" ] || die "No project loaded in workspace/code. Run: scripts/load-project.sh <repo-url>"
 }
 
 target_url() { # dev | staging | live

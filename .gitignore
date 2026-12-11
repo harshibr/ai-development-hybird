@@ -15,3 +15,6 @@ workspace/code
 deploy/releases/
 node_modules/
 *.log
+
+# hybrid task state, worktrees, evidence, demo repo (never committed)
+.aidev/

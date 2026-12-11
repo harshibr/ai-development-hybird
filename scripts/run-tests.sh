@@ -13,12 +13,14 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_project
 
-SUITE="all"; TARGET="dev"; HEADED=""; URL_OVERRIDE=""; API_OVERRIDE=""; FOCUS=""; SCOPE=""
+SUITE="all"; TARGET="dev"; HEADED=""; URL_OVERRIDE=""; API_OVERRIDE=""; FOCUS=""; SCOPE=""; JSON_OUT=""; FILES_ARG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     unit|api|e2e|smoke|all|related) SUITE="$1"; shift ;;
     focus) SUITE=focus; FOCUS="${2:-}"; [ -n "$FOCUS" ] || die "usage: scripts/run-tests.sh focus <word or test file name>"; shift 2 ;;
     --scope) SCOPE="$2"; shift 2 ;;
+    --json) JSON_OUT="${2:-}"; [ -n "$JSON_OUT" ] || die "--json needs a file path"; shift 2 ;;   # HYBRID: also write a machine-readable result (the human output is unchanged)
+    --files) FILES_ARG="${2:-}"; [ -n "$FILES_ARG" ] || die "--files needs a comma-separated list of test files (relative to $TESTS_SUBDIR/)"; shift 2 ;;  # HYBRID: with 'focus': exactly these files
     --target) TARGET="$2"; shift 2 ;;
     --url) URL_OVERRIDE="$2"; shift 2 ;;
     --api-url) API_OVERRIDE="$2"; shift 2 ;;
@@ -26,6 +28,7 @@ while [ $# -gt 0 ]; do
     *) die "usage: scripts/run-tests.sh [unit|api|e2e|smoke|all|related|focus <word>] [--scope module,...] [--target dev|staging|live] [--url https://...] [--api-url https://...] [--headed]" ;;
   esac
 done
+[ -z "$FILES_ARG" ] || [ "$SUITE" = focus ] || die "--files only works with the 'focus' suite"
 [ "$TARGET" = live ] && [ "$SUITE" != smoke ] && die "On live only the read-only 'smoke' suite is allowed"
 { [ "$SUITE" = related ] || [ "$SUITE" = focus ]; } && [ "$TARGET" != dev ] && die "'$SUITE' is for local development only. Staging and live always run the full suite (all or smoke)"
 if [ -n "$URL_OVERRIDE" ]; then [ "$TARGET" != dev ] || die "--url needs --target staging or --target live (live runs read-only smoke tests only)"; URL="$URL_OVERRIDE"; else URL="$(target_url "$TARGET")"; fi; fail=0
@@ -53,10 +56,22 @@ record_result() { # pass|fail
   fi
 }
 
+# HYBRID: structured result. Every step appends one tab-separated line (name, command, exit code, status); the file is written on exit.
+STEPS_TSV="$(mktemp)"; PWJSON_DIR=""
+[ -n "$JSON_OUT" ] && PWJSON_DIR="$(mktemp -d)"
+write_json() {
+  [ -n "$JSON_OUT" ] || return 0
+  node "$ROOT/scripts/aidev-results.js" suite "$STEPS_TSV" "$JSON_OUT" "$SUITE" "$TARGET" "${URL:-}" "${PWJSON_DIR:-}" 2>/dev/null || true
+  rm -rf "$STEPS_TSV" "$PWJSON_DIR"
+}
+trap write_json EXIT
+step() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$STEPS_TSV"; }
+
 run_unit() {
-  [ -n "${UNIT_TEST_CMD:-}" ] || { warn "no unit tests configured (UNIT_TEST_CMD)"; return 0; }
+  [ -n "${UNIT_TEST_CMD:-}" ] || { warn "no unit tests configured (UNIT_TEST_CMD)"; step unit "" "" not_applicable; return 0; }
   info "UNIT tests: $UNIT_TEST_CMD"
-  (cd "$CODE_DIR" && bash -c "$UNIT_TEST_CMD") || fail=1
+  local rc=0; (cd "$CODE_DIR" && bash -c "$UNIT_TEST_CMD") || rc=$?
+  [ "$rc" = 0 ] && step unit "$UNIT_TEST_CMD" 0 passed || { step unit "$UNIT_TEST_CMD" "$rc" failed; fail=1; }
 }
 
 prepare_pw() {
@@ -73,7 +88,10 @@ run_pw() { # label needs(browsers|none) playwright-args...
   local label="$1" needs="$2"; shift 2
   prepare_pw "$needs"
   info "$label tests against $URL"
-  (cd "$TEST_DIR" && BASE_URL="$URL" API_URL="$API_URL_USE" EXPECT_COMMIT="${EXPECT_COMMIT:-}" HEALTH_PATH="$HEALTH_PATH" npx playwright test $HEADED "$@") || fail=1
+  local rc=0 rep=() jf=""
+  if [ -n "$PWJSON_DIR" ]; then jf="$PWJSON_DIR/pw-$label.json"; rep=(--reporter=list,json); fi
+  (cd "$TEST_DIR" && PLAYWRIGHT_JSON_OUTPUT_NAME="$jf" BASE_URL="$URL" API_URL="$API_URL_USE" EXPECT_COMMIT="${EXPECT_COMMIT:-}" HEALTH_PATH="$HEALTH_PATH" npx playwright test $HEADED "${rep[@]}" "$@") || rc=$?
+  [ "$rc" = 0 ] && step "pw-$label" "playwright test $*" 0 passed || { step "pw-$label" "playwright test $*" "$rc" failed; fail=1; }
 }
 
 # Local (dev) runs ALWAYS restart the app first, so the tests hit the code as it is now, never a stale backend/frontend
@@ -106,9 +124,15 @@ fi
 if [ "$SUITE" = related ] || [ "$SUITE" = focus ]; then
   TOTAL="$(cd "$TEST_DIR" && find . -name '*.spec.js' -not -path './node_modules/*' | wc -l | tr -d ' ')"
   if [ "$SUITE" = focus ]; then
-    SEL="$(cd "$TEST_DIR" && find . -name '*.spec.js' -not -path './node_modules/*' | sed 's#^\./##' | grep -iF -- "$FOCUS" | sort)"
-    [ -n "$SEL" ] || die "no test file matches '$FOCUS'"
-    WHY="files matching '$FOCUS'"; MODE=sel
+    if [ -n "$FILES_ARG" ]; then
+      SEL="$(printf '%s\n' "${FILES_ARG//,/$'\n'}" | while IFS= read -r f; do [ -f "$TEST_DIR/$f" ] && echo "$f" || echo "MISSING:$f"; done)"
+      printf '%s\n' "$SEL" | grep -q '^MISSING:' && die "--files: not found in $TESTS_SUBDIR/: $(printf '%s\n' "$SEL" | sed -n 's/^MISSING://p' | tr '\n' ' ')"
+      WHY="exactly the listed files"; MODE=sel
+    else
+      SEL="$(cd "$TEST_DIR" && find . -name '*.spec.js' -not -path './node_modules/*' | sed 's#^\./##' | grep -iF -- "$FOCUS" | sort)"
+      [ -n "$SEL" ] || die "no test file matches '$FOCUS'"
+      WHY="files matching '$FOCUS'"; MODE=sel
+    fi
   else
     command -v node >/dev/null || die "node is needed for 'related'"
     # SCOPE: the module this task belongs to, declared BEFORE working. Required once the map has modules. 'any' = a change that spans several.
