@@ -1,111 +1,122 @@
-# AI Development System
+# AI Development Hybrid
 
-A reusable development server for any project. The developer tells Claude (in the terminal) what to build or fix;
-Claude codes it and writes the tests; the system runs unit, API and browser tests automatically, pushes to GitHub,
-and CI/CD tests again, deploys to staging, then live.
+A reusable, spec-driven AI development and testing platform for ONE application repository at a time.
+
+> **AI decides and develops. Automation verifies and enforces. Humans approve.**
+
+You describe a requirement in Claude Code. Specialised agents research, specify, write tests first, implement and review it; the platform's
+scripts independently verify it (tests, regression, security audit, integrity, browser tests) in an isolated worktree with its own ports and
+database; **you** approve each gate by typing in your own terminal; then the verified change is released to staging through the existing
+`scripts/release.sh`, GitHub Actions and your hosting (for example Coolify auto-deploy).
 
 ```
-              Staging server        Live server
-                    ▲                    ▲
-                    └──── CI/CD ─────────┘      (project's .github/workflows/pipeline.yml, blue-green)
-                            │
-                         GitHub
-                            │
- Browser testing ──►  Development server  ◄── Developer
- API testing     ──►  (this folder)       ◄── Claude
-                            │
-                    Testing environment = tests/ inside the project
+ you ──► Claude Code + aidev plugin ──► agents (researcher, planner, tester, developer, reviewer)
+              │                                   │ hooks + permissions restrict what each may do
+              ▼                                   ▼
+        aidev CLI (state, gates, approvals) ──► existing scripts (run-tests, security-check, test-integrity, release, ...)
+              │
+              ▼ after YOUR approvals, in YOUR terminal
+   release.sh staging ──► GitHub Actions (tests) ┐   independent of each other:
+                         └► host auto-deploy ────┘   release-report states what really happened
 ```
+
+## Requirements
+| Need | Version / note |
+|---|---|
+| Linux or macOS, bash, curl, `ss` | |
+| git | 2.31 or newer |
+| Node.js + npm | **22 recommended**; 20 and 21 work with a warning; anything older is rejected. With nvm: `nvm install 22 && nvm alias default 22` |
+| Python 3 | 3.9 or newer |
+| Claude Code | 2.1 or newer (plugin tested with 2.1.160), logged in (`claude`, then `/login`) |
+| GitHub CLI `gh` | logged in (`gh auth login`); needed for releasing and reports |
+| Playwright browsers | downloaded automatically on the first test run. On a fresh Ubuntu run once, as an administrator: `sudo npx playwright install-deps` (system libraries) |
+| Databases / services | whatever the application needs; onboarding decides and runs them as disposable local processes. Docker is optional |
+
+## Install and launch
+```bash
+git clone <your-platform-repo-url> ai-dev-hybrid && cd ai-dev-hybrid
+scripts/setup.sh      # checks tools and versions, creates .env, fixes permissions, validates the plugin, runs the hook self-test
+scripts/doctor.sh     # full health check; every problem comes with its fix
+scripts/dev.sh        # opens Claude Code with the hybrid plugin loaded (same as: claude --plugin-dir ./plugin/aidev)
+```
+Always start Claude from this folder, so the project's `.claude/settings.json` (permissions and hooks) applies.
+Application repositories are cloned into `workspace/code` (git-ignored). Runtime state lives in `.aidev/`, `config/generated.env`,
+`config/projects/` and `logs/` (all git-ignored). Nothing of the application or its state is ever committed to this platform repository.
+
+## The workflow (inside Claude Code)
+| Step | You type | What happens |
+|---|---|---|
+| 1. Onboard | `/aidev:onboard <repo-url or local git path>` | Loads the application, Claude derives install/start/test commands, they are checked for task isolation (disposable DB on `$AIDEV_DB_PORT`/`$AIDEV_DB_DIR`, app on `$PORT`, no fixed ports/paths, no docker) and proven by starting the app and running the API tests. **You approve the commands in your terminal:** `node scripts/aidev.js approve onboarding` |
+| 2. Develop | `/aidev:develop <requirement>` | Full mode (below). `--light` for small changes, `--no-ui` when no browser test applies. `/aidev:develop` alone resumes the active task |
+| 3. Approve | in your terminal | `node scripts/aidev.js approve spec` (and `plan` in full mode). Each shows the document and needs a typed phrase |
+| 4. Verify | automatic | tests-first baseline check on the original commit, implementation, `aidev verify`, independent review (with rework rounds if the reviewer finds problems) |
+| 5. Final | in your terminal | read `.aidev/tasks/<id>/report.md`, then `node scripts/aidev.js approve final` and `node scripts/aidev.js complete` |
+| 6. Release | `/aidev:release staging` | see below |
+
+**Full mode** (default): research, spec, *your approval*, plan, *your approval*, isolated worktree, tests first, independent baseline check
+(tests must fail for the right reason on the original code), implementation, verification, review, report, *your final approval*.
+**Light mode** (`--light`): no research and no separate plan; one spec+plan document and one approval. All mandatory checks still run.
+
+Mandatory checks that cannot be skipped: spec/plan approval, worktree isolation, baseline red for the expected reason, tests unchanged since the
+baseline, new tests, regression, test integrity, security (secret scan **and** dependency audit: a skipped or failed audit blocks), browser tests
+(unless declared `--no-ui`), control files intact, enforcement hook active, independent review. `aidev gate` shows the state at any time.
+
+**Completion and recovery.** `aidev complete` exports `final.patch` and proves it re-applies to a clean checkout of the original commit
+with an identical fingerprint. Nothing is ever committed by the agents. `aidev recover <task> --into <dir>` rebuilds the finished change;
+`aidev resume` continues after an interruption; `aidev abort`, `aidev cleanup`, `aidev rework`, `aidev reopen` exist for the rest.
+
+## Release to staging
+```bash
+# in Claude Code:   /aidev:release staging            (prepares and explains; changes nothing)
+# in YOUR terminal (uses your git and GitHub login; agents are blocked from all of this):
+node scripts/aidev.js release-prep <task> --fetch      # refresh the staging tip, re-check everything
+node scripts/aidev.js approve release-staging <task>   # typed approval bound to the exact patch and staging tip
+node scripts/aidev.js release staging <task>           # harness commit (first time only), feature commit, release.sh gate, guarded push
+node scripts/aidev.js release-report <task> --wait 20  # CI, deploy job, staging tests, and the exact deployed commit
+node scripts/aidev.js release staging <task> --recover # only after an interruption or failure
+```
+The existing `scripts/release.sh`, GitHub Actions pipeline (including self-hosted runner support) and your host's auto-deploy are used unchanged.
+Actions and the host deploy independently, so a push is **not** a working deployment: the report is `SUCCESS` only when CI, the deploy job,
+the staging tests **and** the deployed commit (from `/api/health` `commit`) all pass. A missing or different commit is reported as unverified or failed.
+Production and rollback stay manual with `scripts/release.sh production` and `scripts/release.sh rollback ...` (preview first). See `START-HERE.md`.
 
 ## Layout
 ```
-ai-development-system/
-├── workspace/
-│   └── code/              <- the project (git clone). Everything pushed to GitHub comes from here
-│       ├── <project source>
-│       └── tests/         <- test cases, separate from source, committed WITH the project
-│           ├── e2e/       browser tests (Chromium + Firefox)
-│           ├── api/       API tests
-│           └── helpers/   fixtures (fail on console errors / 5xx), credentials from .env
-├── scripts/               setup, load-project, dev, app, run-tests, test-integrity, security-check, release, ship, backup
-├── deploy/blue-green.sh   zero-downtime release + rollback
-├── templates/             test harness + GitHub pipeline seeded into every project
-├── config/project.env     per-project commands/URLs (auto-detected if empty)
-├── .claude/settings.json  permissions: protection of the tooling (no automatic push)
-├── backups/  logs/  docs/
-└── .env.example           test credentials / secrets template
+scripts/            aidev.js (CLI + gates), aidev-hook.js (enforcement), aidev-release.js, aidev-results.js, and the shell automation
+plugin/aidev/       the Claude Code plugin: skills (onboard, develop, test, review, release) and agents
+.claude/settings.json   project permissions + hooks (this is what enforces the roles)
+templates/          test harness + GitHub pipeline seeded into every application
+config/             project.env (manual overrides); generated.env and projects/ are runtime and git-ignored
+workspace/code/     the loaded application (its own git repo, git-ignored)
+.aidev/             tasks, approvals, evidence, hook logs (runtime, git-ignored)
+examples/mern-todo  disposable demo application (needs a local mongod); scripts/aidev-demo-setup.sh builds a local git repo from it
+test/               platform tests: node --test test/aidev.test.js test/aidev-negative.test.js test/aidev-stabilization.test.js test/aidev-release.test.js
+docs/               HYBRID.md (architecture and enforcement matrix), DEPLOYMENT-PLAN.md, project-rules.md
 ```
 
-## Use it
-```bash
-scripts/setup.sh                       # once: check tools, Claude + GitHub login, create .env
-scripts/load-project.sh <repo-url>     # clone into workspace/code, seed tests/ + pipeline, Claude reads the README/code and
-                                       # works out how to run it (writes config/generated.env, then proves it by starting the app)
-scripts/dev.sh                         # start the app (http://127.0.0.1:3000) and open Claude (nothing is pushed until you say so)
-```
-Then just type the task to Claude ("add a search box", "fix the login bug"). Claude codes it, writes tests, runs
-`scripts/run-tests.sh all` and `scripts/security-check.sh`, then **stops and reports. Nothing is pushed automatically.**
-When you are happy, tell Claude:
-
-- "push to staging" -> `scripts/release.sh staging`: integrity + security + all tests, then commit and push
-- "move to production" -> `scripts/release.sh production`: only if GitHub's tests for staging are green
-- "push to both" -> staging, wait for green, then production
-
-**GitHub CI/CD** then runs: test -> deploy staging -> full tests on staging; on `main`: deploy live -> read-only smoke tests.
-
-Switch project: `scripts/load-project.sh <other-repo-url>` (old clone is moved into `backups/`, never deleted).
-Prefer pull requests over direct staging pushes? Set `SHIP_TARGET=branch` in `config/project.env`.
-
-## Commands
-| Command | Purpose |
-|---|---|
-| `scripts/load-project.sh <url> [--branch b] [--force] [--no-onboard]` | clone project (default branch), seed tests + pipeline, onboard |
-| `scripts/onboard.sh [--force]` | Claude reads the project and writes + verifies its run settings |
-| `scripts/dev.sh` | app + Claude (pushes only on your instruction) |
-| `scripts/app.sh start\|stop\|restart\|status\|logs` | run the dev app for browser access |
-| `scripts/run-tests.sh [unit\|api\|e2e\|smoke\|all] [--target dev\|staging\|live] [--headed]` | run tests anywhere; `live` is smoke-only |
-| `scripts/test-integrity.sh` / `scripts/security-check.sh` | the two gate checks |
-| `scripts/ship.sh -m "msg" [--to staging\|branch]` | manual gate + commit + push |
-| `scripts/backup.sh [list\|restore <ts>]` | back up uploaded files and database |
-| `deploy/blue-green.sh deploy [ref]\|rollback\|status` | zero-downtime release on a server |
-
-## Configure per project
-You do not have to. `load-project.sh` runs `scripts/onboard.sh`: Claude (read-only) reads the README, package files and code,
-writes install / start / port / health-check / test settings to `config/generated.env`, and the server verifies them by
-starting the app and running the API test (Claude gets the error and retries, up to 3 times). If Claude needs something
-only you know (a secret, a choice) it asks you. Redo it any time with `scripts/onboard.sh --force`.
-`config/project.env` is only for manual overrides (e.g. `SHIP_TARGET`, `STAGING_URL`, `LIVE_URL`); it wins over the generated
-file. Files in `config/` are read as plain `KEY=VALUE` text and never executed; wrap values containing spaces in single quotes.
-Secrets and test logins go in `.env` (never committed) and GitHub Secrets.
-
-## Where tests run (dev, staging, production)
+## Where tests run
 | Where | Which tests | How |
 |---|---|---|
-| Dev (this server) | unit + API + browser (Chromium, Firefox) | `scripts/run-tests.sh all`, and automatically when Claude stops |
-| GitHub, on a clean machine | the same full suite | pipeline job `test`, on every push to the staging branch and on pull requests |
-| Staging server | FULL API + browser tests (staging data is disposable) | pipeline job `deploy-staging`, or `scripts/run-tests.sh all --target staging --url https://staging...` |
-| Production | ONLY read-only tests tagged `@smoke` (they never change data) | pipeline job `deploy-live`, or `scripts/run-tests.sh smoke --target live --url https://...` |
+| Task worktree (this machine) | new tests, full regression, API + browser | `aidev verify` (uses `scripts/run-tests.sh`) |
+| GitHub, clean machine | the same full suite | pipeline job `test`, on every push to the staging branch |
+| Staging | full API + browser tests (disposable data) | pipeline job `deploy-staging` |
+| Production | only read-only `@smoke` tests | pipeline job `deploy-live` (manual promotion) |
 
-Staging/live stages of the pipeline switch on when the GitHub repository variables `STAGING_URL` / `LIVE_URL` exist. **No-servers mode:**
-without `STAGING_URL`, the staging stage is skipped and the tested commit is merged into the release branch (`master`/`main`) right after the
-`test` job passes. The promote step MERGES (it does not require a straight fast-forward), and `scripts/branch-setup.sh` brings the release
-branch into `staging` at the start of every session so the two never drift apart. `scripts/project-report.sh` lists the tests and workflows a project already has and how they run.
-Shipping goes to the `staging` branch by default and creates it if missing (`scripts/branch-setup.sh`).
+## Useful commands
+| Command | Purpose |
+|---|---|
+| `scripts/doctor.sh` | health check of tools, versions, logins, plugin, hook, project, runner |
+| `node scripts/aidev.js status` / `gate` / `resume` | where the task is, what blocks completion, continue after an interruption |
+| `scripts/run-tests.sh [unit\|api\|e2e\|smoke\|all\|related] [--target dev\|staging\|live]` | run tests anywhere; `live` is smoke-only |
+| `scripts/connect-hosting.sh --staging <url> [--staging-api <url>] ...` | tell the pipeline where staging and live are |
+| `scripts/repair.sh`, `scripts/explore.sh` | explain a red GitHub run; explore a site in a real browser |
+| `scripts/backup.sh`, `scripts/release.sh rollback ...`, `deploy/blue-green.sh` | existing backup, rollback and zero-downtime tools (human-run) |
+| `node --test test/aidev.test.js test/aidev-negative.test.js test/aidev-stabilization.test.js test/aidev-release.test.js` | platform tests |
 
-## Real sites, exploring, repairing
-- `scripts/connect-hosting.sh --staging <url> [--staging-api <url>] --live <url> [--live-api <url>]` tells the pipeline where your real staging/live are
-  (Vercel, Render, Netlify, your own servers). After each push the pipeline WAITS until the host runs that commit (`.github/ci/wait-deploy.sh`), runs the
-  tests against the real site, and writes a proof table on the run page (`.github/ci/summary.sh`). Both are copied into every new project by `seed-pipeline.sh`.
-- `scripts/explore.sh --target dev|staging|live`: a real browser at phone/tablet/desktop size, awkward input, and Claude looking at the screenshots; writes `logs/explore-*/report.md`. Live is look-only.
-- `scripts/repair.sh [--watch] [--rerun]`: when GitHub is red, saves the failing log and says why in plain words (hosting hiccup vs code/test problem). Claude then fixes code problems locally; you push.
-- `scripts/release.sh rollback local|staging|production|both [--to ref | --back N] [--yes]`: undo with new commits, preview first.
-
-## One-time GitHub setup (per project)
-Create `staging` and `main` branches; Actions workflow permissions = read and write; add variables `STAGING_URL`,
-`LIVE_URL` and secrets (`TEST_USER_EMAIL`, `TEST_USER_PASSWORD`, deploy keys). Fill in the `ADAPT` lines of the
-seeded pipeline with your real deploy commands (it can call `deploy/blue-green.sh` on the servers).
-
-## Safety
-Claude cannot edit the tooling, CI files or test harness, and cannot commit/push itself. Live testing is read-only.
-Pushes never touch `main` directly: only CI promotes a commit after staging passes. Secrets stay in `.env`/GitHub Secrets.
-Database changes must be backward compatible so blue-green rollback is safe.
+## Limits you should know
+- Hooks and permission rules are best-effort for shell commands and the agents share your OS account. The gates (hashes, fingerprints, hook log) detect
+  mistakes and shortcuts; nothing here is tamper-proof, and there is no OS sandbox.
+- Approvals are bound to document hashes and typed in a terminal, but a person with the same account could edit state files.
+- One application and one task at a time. Node-based applications were the validated stack.
+- Never put secrets in files: they belong in `.env` and GitHub secrets. Agents cannot read `.env`.
+- More detail: `docs/HYBRID.md`.

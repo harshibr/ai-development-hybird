@@ -1,14 +1,15 @@
-# AI Development System: server rules
+# AI Development Hybrid: platform rules
 
-This is a reusable development server. It holds NO project code itself.
+This repository is the PLATFORM. It holds no application code. The application lives in `workspace/code/` (its own git repo).
 
-- `workspace/code/`   the active project (git clone). Its tests live inside it, in `tests/` (committed and pushed with the code).
-- `scripts/`, `deploy/`, `config/`, `templates/`  server tooling. Do not modify unless the user asks to change the server itself.
+Work happens only through the aidev plugin slash commands, which the user types: `/aidev:onboard`, `/aidev:develop`, `/aidev:test`, `/aidev:review`, `/aidev:release`.
+Follow the active skill exactly. State is on disk: after any interruption run `node scripts/aidev.js resume` and follow its "next:" line.
 
-When working on the loaded project, follow `workspace/code/CLAUDE.local.md` (generated from `docs/project-rules.md`):
-implement in `workspace/code`, add tests in `workspace/code/tests`, run `scripts/run-tests.sh related --scope <module>` until it passes (the full suite runs on GitHub after the push),
-run `scripts/security-check.sh`, then stop and report. NOTHING is pushed automatically.
-Push only when the developer says so: "push to staging" -> `scripts/release.sh staging`, "move to production" -> `scripts/release.sh production`,
-"push to both" -> `scripts/release.sh both`. Rollbacks: `scripts/release.sh rollback ...` (preview first, `--yes` only after the developer agrees).
-Never run git commit/push yourself. Never put secrets in files; they belong in `.env`.
-On request only: "explore staging" -> `scripts/explore.sh --target staging`; "fix the red run" -> `scripts/repair.sh` (then fix locally, never push).
+- Application code, tests and fixes are written ONLY in the task worktree `.aidev/tasks/<id>/code`, by the `developer` (code) and `tester` (tests) agents. Never in `workspace/code`.
+- Do not edit `scripts/`, `config/`, `templates/`, `docs/`, `plugin/`, `.claude/`, `deploy/` or `.aidev` state unless the user asks to change the platform itself. Hooks and permissions enforce this; do not try to work around a denial, report it.
+- Approvals (`approve`, `reject`, `waive`, `controls-accept`) belong to the human, typed in their own terminal. Never run them, never pass `--attest` with invented text, never fabricate evidence.
+- Never run `git commit`, `git push`, `gh`, `scripts/release.sh`, `scripts/ship.sh`, deployment or hosting commands, and never touch Docker or existing databases. Releasing to staging is `/aidev:release staging`: you prepare and explain, the human runs `aidev release-prep --fetch`, `approve release-staging`, `release staging`, `release-report` in a terminal.
+- Run commands exactly as the skills write them (no `bash` prefix, no redirection, no pipes), because permission rules match the literal command.
+- Never put secrets in files; they belong in `.env` and GitHub secrets. Do not read `.env`.
+- Mandatory checks must never be weakened, skipped or reported as passed when they failed or did not run. Say plainly what is failed, skipped or unverified.
+- Production, rollback and backups stay with the human and the existing scripts.

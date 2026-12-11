@@ -1,6 +1,6 @@
 {
   "name": "aidev",
   "version": "0.1.0",
-  "description": "Spec-driven AI development and testing workflow. Orchestrates the existing ai-development-system scripts: AI decides and develops, automation verifies and enforces, humans approve.",
+  "description": "Spec-driven AI development and testing workflow. Skills (/aidev:onboard, develop, test, review, release) and agents (researcher, planner, tester, developer, reviewer) that drive the platform's verification scripts. AI decides and develops, automation verifies and enforces, humans approve.",
   "author": { "name": "ai-development-hybrid" }
 }

@@ -1,13 +1,14 @@
 # Hybrid layer: how it works and what it can and cannot enforce
 
 AI decides and develops. Automation verifies and enforces. Humans approve.
-This repo is a copy (history preserved, remote removed) of `ai-development-system`. The existing shell automation is unchanged in behaviour; a Claude Code plugin and a small Node CLI orchestrate it.
+This platform grew out of an earlier shell-only development system (its history is preserved here). The existing shell automation is unchanged in behaviour; a Claude Code plugin and a small Node CLI orchestrate it. Setup and daily use: `README.md` and `START-HERE.md`.
 
 ## Launch and use
 
 ```bash
-cd /home/harshibr/projects/ai-development-hybrid
-claude --plugin-dir ./plugin/aidev          # session-only plugin load; nothing global is touched
+cd <platform folder>
+scripts/setup.sh                            # once
+scripts/dev.sh                              # = claude --plugin-dir ./plugin/aidev          # session-only plugin load; nothing global is touched
 /aidev:onboard <repo-url-or-local-git-path>  # loads + onboards the project, then YOU approve the discovered commands
 /aidev:develop [--light] [--no-ui] <requirement>
 /aidev:test      /aidev:review               # also callable on their own for the active task

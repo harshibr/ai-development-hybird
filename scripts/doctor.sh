@@ -15,21 +15,40 @@ fail() { printf '  \033[1;31m✖\033[0m %s\n      fix: %s\n' "$1" "$2"; N_FAIL=$
 
 # ------------------------------------------------------------------ tools
 section "Tools on this computer"
-for t in git curl python3; do
+ver_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; }   # ver_ge <have> <need>
+for t in git curl python3 bash; do
   if command -v "$t" >/dev/null 2>&1; then good "$t"; else fail "$t is not installed" "sudo apt install $t"; fi
 done
+if command -v git >/dev/null 2>&1; then gv="$(git --version | awk '{print $3}')"; ver_ge "$gv" 2.31 || fail "git $gv is too old (the release guard needs 2.31 or newer)" "sudo apt install git  (or https://git-scm.com)"; fi
+if command -v python3 >/dev/null 2>&1; then pv="$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])')"; ver_ge "$pv" 3.9 || fail "python3 $pv is too old (3.9 or newer is needed)" "sudo apt install python3"; fi
 if command -v node >/dev/null 2>&1; then
   nv="$(node -v)"; major="${nv#v}"; major="${major%%.*}"
   want=22; { [ -z "${CI_RUNTIME:-}" ] || [ "$CI_RUNTIME" = node ]; } && [ -n "${CI_RUNTIME_VERSION:-}" ] && want="${CI_RUNTIME_VERSION%%.*}"
-  if [ "$major" -lt 18 ]; then fail "Node $nv is too old (the test tooling needs 18 or newer)" "install Node $want: https://github.com/nvm-sh/nvm  then  nvm install $want"
-  elif [ "$major" != "$want" ]; then soft "Node $nv here, but GitHub's tests use Node $want (\"works here, fails there\" is possible)" "nvm install $want && nvm use $want"
+  if [ "$major" -lt 20 ]; then fail "Node $nv is not supported (Playwright and the platform need Node 20 or newer; 22 is recommended)" "nvm install 22 && nvm alias default 22   (https://github.com/nvm-sh/nvm)"
+  elif [ "$major" != "$want" ]; then soft "Node $nv here, but GitHub's tests use Node $want (\"works here, fails there\" is possible)" "nvm install $want && nvm alias default $want"
   else good "node $nv (same major version as GitHub's tests)"; fi
-else fail "node is not installed" "install Node 22: https://github.com/nvm-sh/nvm  then  nvm install 22"; fi
-if command -v npm >/dev/null 2>&1; then good "npm"; else fail "npm is not installed" "it comes with Node: install Node first"; fi
-if command -v claude >/dev/null 2>&1; then good "claude (the AI developer)"; else fail "Claude Code is not installed" "install it from https://claude.com/claude-code, then run 'claude' once and use /login"; fi
+else fail "node is not installed" "install Node 22: https://github.com/nvm-sh/nvm  then  nvm install 22 && nvm alias default 22"; fi
+if command -v npm >/dev/null 2>&1; then good "npm"; else fail "npm is not installed" "it comes with Node: nvm install 22"; fi
+if command -v claude >/dev/null 2>&1; then
+  cv="$(claude --version 2>/dev/null | awk '{print $1}')"
+  if [ -n "$cv" ] && ver_ge "$cv" 2.1; then good "claude $cv (the AI developer; the hybrid plugin was tested with 2.1.160)"; else fail "claude ${cv:-?} is too old or unreadable (plugins and hooks need Claude Code 2.1 or newer)" "npm install -g @anthropic-ai/claude-code"; fi
+else fail "claude (Claude Code) is not installed" "npm install -g @anthropic-ai/claude-code"; fi
 if command -v gh >/dev/null 2>&1; then good "gh (GitHub CLI)"; else soft "gh (GitHub CLI) is not installed: pushing and reading GitHub's test results will not work" "https://cli.github.com  (Ubuntu: sudo apt install gh)"; fi
 if command -v docker >/dev/null 2>&1; then good "docker"; else note "docker not installed (only needed by projects that start databases in containers)"; fi
 if command -v ss >/dev/null 2>&1; then good "ss (port checks)"; else soft "ss is not installed: port checks are less exact" "sudo apt install iproute2"; fi
+
+# ------------------------------------------------------------------ hybrid platform
+section "Hybrid platform (plugin, hooks, permissions)"
+if [ -f "$ROOT/plugin/aidev/.claude-plugin/plugin.json" ]; then
+  if command -v claude >/dev/null 2>&1 && claude plugin validate "$ROOT/plugin/aidev" >/dev/null 2>&1; then good "aidev plugin is valid"; else fail "the aidev plugin did not validate" "claude plugin validate plugin/aidev"; fi
+else fail "plugin/aidev is missing" "re-clone the platform repository"; fi
+if command -v node >/dev/null 2>&1; then
+  if node "$ROOT/scripts/aidev.js" selftest >/dev/null 2>&1; then good "enforcement hook works (it denies git push)"; else fail "the enforcement hook self-test failed" "node scripts/aidev.js selftest"; fi
+fi
+if [ -f "$ROOT/.claude/settings.json" ]; then good ".claude/settings.json (project permissions and hooks)"; else fail ".claude/settings.json is missing" "re-clone the platform repository"; fi
+nx=0; for f in "$ROOT"/scripts/*.sh "$ROOT"/scripts/aidev*.js; do [ -x "$f" ] || nx=$((nx + 1)); done
+if [ "$nx" = 0 ]; then good "scripts are executable"; else soft "$nx script(s) are not executable" "scripts/setup.sh  (it fixes the permissions)"; fi
+if [ -d "$HOME/.cache/ms-playwright" ]; then good "Playwright browsers are downloaded"; else note "Playwright browsers download on the first test run. On a fresh Ubuntu, once: sudo npx playwright install-deps   (system libraries for Chromium and Firefox)"; fi
 
 # ------------------------------------------------------------------ logins
 section "Logins"
