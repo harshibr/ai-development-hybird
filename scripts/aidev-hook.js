@@ -49,7 +49,8 @@ function decideBash(input, st) {
     if (/^(node|nodejs|python3?|perl|ruby|php)$/.test(w0) && /\s(-e|-p|--eval|--print|-c)\b/.test(' ' + words.slice(1).join(' '))) return deny(`inline code (${w0} ${words[1]}) is not allowed: it bypasses path protection. Put code in a file inside the worktree.`);
     if (/^(bash|sh|zsh)$/.test(w0) && /\s-c\b/.test(' ' + words.slice(1).join(' ')) || w0 === 'eval') return deny('bash -c / eval is not allowed (it bypasses command checks)');
     const sc = seg.match(/^(?:bash\s+|sh\s+)?\.?\/?(?:[^\s]*\/)?scripts\/([a-z-]+)\.(sh|js|mjs)\b/);
-    if (sc && !SCRIPT_OK.has(sc[1]) && sc[1] !== 'aidev') return deny(`scripts/${sc[1]}.${sc[2]} is not available to agents (release, deployment, hosting, project loading and pipeline scripts are human-run)`);
+    const loadOk = sc && sc[1] === 'load-project' && !sub && !(st && !core.TERMINAL.has(st.stage)); // /aidev:onboard (main thread, no task running) may load a project
+    if (sc && !loadOk && !SCRIPT_OK.has(sc[1]) && sc[1] !== 'aidev') return deny(`scripts/${sc[1]}.${sc[2]} is not available to agents (release, deployment, hosting, project loading and pipeline scripts are human-run)`);
     if (/(^|\s)(\.\/)?deploy\//.test(seg)) return deny('deploy/ is out of scope for agents');
     const am = seg.match(AIDEV_RE);
     if (am) {
@@ -128,14 +129,24 @@ function handle(input) {
   return null;
 }
 
+function logDecision(input, out, note) { // append-only record of what the hook decided, per task (evidence that enforcement ran)
+  try { const st = readState(); if (!st) return; const dd = core.dirs(st);
+    const dec = out && out.hookSpecificOutput ? out.hookSpecificOutput.permissionDecision || 'context' : out && out.decision ? out.decision : 'allow';
+    fs.appendFileSync(path.join(dd.task, 'hook-log.jsonl'), JSON.stringify({ t: new Date().toISOString(), ev: input.hook_event_name, tool: input.tool_name, agent: input.agent_type || null, decision: dec, note }) + '\n'); } catch (e) { /* logging must never break the hook */ }
+}
+function failClosed(input, why) { // a crashing hook must not become "allow everything" while a task is running
+  let active = false; try { const st = readState(); active = !!(st && !core.TERMINAL.has(st.stage)); } catch (e) { active = true; }
+  if (!active || input.hook_event_name !== 'PreToolUse') { process.stderr.write(`aidev-hook: ${why} (no active task: allowing)\n`); return null; }
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `aidev: the enforcement hook failed (${why}); refusing to run tools unchecked while a task is active. Run: node scripts/aidev.js selftest` } };
+}
 if (require.main === module) {
   let raw = ''; process.stdin.on('data', (c) => { raw += c; });
   process.stdin.on('end', () => {
-    let input; try { input = JSON.parse(raw || '{}'); } catch (e) { process.exit(0); }
-    let out = null;
-    try { out = handle(input); } catch (e) { process.stderr.write('aidev-hook: ' + e.message + '\n'); process.exit(0); } // a hook bug must not wedge the session
+    let input = null, out = null;
+    try { input = JSON.parse(raw || '{}'); out = handle(input); logDecision(input, out); }
+    catch (e) { out = failClosed(input || { hook_event_name: /PreToolUse/.test(raw) ? 'PreToolUse' : 'PreToolUse' }, e.message); if (input) logDecision(input, out, 'hook error: ' + e.message); }
     if (out) process.stdout.write(JSON.stringify(out));
     process.exit(0);
   });
 }
-module.exports = { handle, decideTool, decideBash, decideWrite, decideStop };
+module.exports = { failClosed, handle, decideTool, decideBash, decideWrite, decideStop };

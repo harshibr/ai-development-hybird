@@ -14,6 +14,7 @@ State lives on disk, so after any interruption start with `node scripts/aidev.js
 Workflows: **full** (default) or **light** (`--light`: no separate research or plan document, one spec approval). Both run every mandatory check: approval, worktree isolation, test-first baseline, new tests, regression, test integrity, security, browser (unless `--no-ui` was declared), independent review, final approval.
 
 ## Steps
+0. **No requirement given** (`/aidev:develop` alone): run `node scripts/aidev.js resume`, tell the user the stage and the "next:" line, and continue from there. If no task is active, ask for the requirement.
 1. **Initialise** (needs an approved onboarding): `node scripts/aidev.js init [--light] [--no-ui] "<requirement>"`. Start the app later via the CLI, never with a fixed port or a real database.
 2. **Requirement analysis**: restate the requirement; if it is ambiguous in a way that changes behaviour, ask the user ONE round of questions first.
 3. **Research** (full only): spawn the `researcher` agent with the requirement and the worktree-independent project path `workspace/code`. Save its report: `node scripts/aidev.js save research <<'EOF'` ... `EOF`. Then `node scripts/aidev.js advance`.

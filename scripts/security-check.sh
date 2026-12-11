@@ -20,12 +20,22 @@ if git ls-files | grep -E '(^|/)\.env($|\.[a-z]+$)' | grep -v '\.example$' | gre
   warn "an .env file is tracked by git"; bad=1
 fi
 
-info "Dependency audit"
-if [ -f package.json ] && [ -f package-lock.json ]; then
-  npm audit --audit-level=high --omit=dev >/dev/null 2>&1 && ok "npm audit: no high/critical" \
-    || { warn "npm audit found high/critical vulnerabilities (cd workspace/code && npm audit)"; bad=1; }
-elif [ -f requirements.txt ] && command -v pip-audit >/dev/null; then
-  pip-audit -r requirements.txt >/dev/null 2>&1 && ok "pip-audit clean" || { warn "pip-audit found issues"; bad=1; }
-else warn "no dependency audit available for this stack (skipped)"; fi
+info "Dependency audit (every folder with a lockfile)"
+ran=0; skipped=0
+while IFS= read -r pj; do
+  dir=$(dirname "$pj")
+  node -e 'const p=require(require("path").resolve(process.argv[1]));process.exit(Object.keys(Object.assign({},p.dependencies,p.devDependencies,p.optionalDependencies)).length?1:0)' "$pj" 2>/dev/null && { ok "$dir: no dependencies declared, nothing to audit"; continue; }
+  [ -f "$dir/package-lock.json" ] || { warn "$dir: package.json without package-lock.json: not audited"; skipped=$((skipped+1)); continue; }
+  out=$(cd "$dir" && npm audit --audit-level=high --omit=dev 2>&1); rc=$?
+  if [ "$rc" = 0 ]; then ok "npm audit $dir: no high/critical"; ran=$((ran+1))
+  elif echo "$out" | grep -qiE 'ENOTFOUND|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|network|audit endpoint returned an error|ENOAUDIT'; then warn "npm audit $dir could not reach the registry: SKIPPED"; skipped=$((skipped+1))
+  else warn "npm audit $dir found high/critical vulnerabilities (REAL FINDING, not a skip):"; echo "$out" | grep -E "^[a-z@].* [0-9]|Severity|GHSA" | head -12 | sed 's/^/     /'; bad=1; ran=$((ran+1)); fi
+done < <(find . -name package.json -not -path '*/node_modules/*' -not -path './.git/*' | sort)
+if [ -f requirements.txt ]; then
+  if command -v pip-audit >/dev/null; then pip-audit -r requirements.txt >/dev/null 2>&1 && { ok "pip-audit clean"; ran=$((ran+1)); } || { warn "pip-audit found issues or could not run"; bad=1; ran=$((ran+1)); }
+  else warn "requirements.txt present but pip-audit is not installed: SKIPPED"; skipped=$((skipped+1)); fi
+fi
+[ "$ran" = 0 ] && [ "$skipped" = 0 ] && warn "no dependency manifest found: nothing audited"
+echo "AUDIT_SUMMARY ran=$ran skipped=$skipped"
 
 [ "$bad" = 0 ] && ok "SECURITY CHECK PASSED" || die "SECURITY CHECK FAILED"

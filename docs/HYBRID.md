@@ -53,3 +53,24 @@ Managed settings (`/etc/claude-code/managed-settings.json`) forcing `sandbox.ena
 * `agent_type` for role rules depends on Claude Code passing it in hook input; if absent the orchestrator rules apply (stricter).
 * Playwright's non-Chromium browsers are not part of local verification (chromium only, the existing LOCAL_BROWSERS default).
 * Only one task at a time; the test map (`tests/modules.json`) and mutation testing are untouched / deferred.
+
+## Day 2 stabilization (what changed)
+
+| Area | Change |
+|---|---|
+| Work preservation | `complete` exports `final.patch` + `recover.json`, proves it re-applies to a clean checkout of the base commit with an identical fingerprint, and refuses to complete otherwise. `cleanup`/`abort` also save it. `aidev recover <task> --into <dir>` rebuilds the change. |
+| Hook enforcement evidence | Every PreToolUse decision is appended to `.aidev/tasks/<id>/hook-log.jsonl` with the real `agent_type`. Gate item `enforcement_active` fails unless the hook saw tool calls from `tester` and `developer`. `aidev selftest` checks the hook denies. |
+| Hook failure | A crashing or unparsable hook now DENIES tool calls while a task is active (allows only with no active task). |
+| Dependency audit | `security-check.sh` audits every manifest that has a lockfile, prints `AUDIT_SUMMARY ran=N skipped=M`. Skipped or nothing-audited gives status `skipped` (gate fails) unless a human runs `aidev waive security-audit "<reason>"`. A real finding is `failed` and cannot be waived. |
+| Test race | `AIDEV_WORKERS=1` (task env) makes Playwright use one worker against the task's single database. |
+| Onboarding | `aidev isolation-check` (generic rules: DB port/dir env vars, no literal ports, no docker, no fixed paths) feeds violations back into `onboard.sh`'s retry loop. No project-specific values anywhere. |
+| Approvals | Terminal approvals are tested through a real pty (wrong phrase rejected; right phrase recorded as `tty`). |
+| Skills | `/aidev:onboard` uses `scripts/load-project.sh` (local path or URL); `/aidev:develop` with no argument resumes the active task. |
+
+## Remaining enforcement limits
+- Hooks and permission rules are best-effort for Bash (pattern based); the detective gate (hashes, fingerprints, hook log) is the backstop. The agent and the user share one OS account, so nothing is tamper-proof.
+- `hook-log.jsonl` is written by the same account; it proves the hook ran, not that it cannot be edited.
+- Plugin subagents ignore frontmatter hooks/permissionMode; enforcement relies on project `.claude/settings.json`. Running without that project is unprotected.
+- A headless run cannot prompt: any command not matching an allow rule is refused (we saw this; skills now say "run commands exactly as written").
+- Sandboxing (`socat`/AppArmor) is not available without elevation, so agents are not OS-confined.
+- Node must be 22 in the shell that launches Claude (Playwright needs 20+); the doctor warns.

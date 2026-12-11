@@ -90,7 +90,7 @@ run_pw() { # label needs(browsers|none) playwright-args...
   info "$label tests against $URL"
   local rc=0 rep=() jf=""
   if [ -n "$PWJSON_DIR" ]; then jf="$PWJSON_DIR/pw-$label.json"; rep=(--reporter=list,json); fi
-  (cd "$TEST_DIR" && PLAYWRIGHT_JSON_OUTPUT_NAME="$jf" BASE_URL="$URL" API_URL="$API_URL_USE" EXPECT_COMMIT="${EXPECT_COMMIT:-}" HEALTH_PATH="$HEALTH_PATH" npx playwright test $HEADED "${rep[@]}" "$@") || rc=$?
+  (cd "$TEST_DIR" && PLAYWRIGHT_JSON_OUTPUT_NAME="$jf" BASE_URL="$URL" API_URL="$API_URL_USE" EXPECT_COMMIT="${EXPECT_COMMIT:-}" HEALTH_PATH="$HEALTH_PATH" npx playwright test $HEADED ${AIDEV_WORKERS:+--workers=$AIDEV_WORKERS} "${rep[@]}" "$@") || rc=$?
   [ "$rc" = 0 ] && step "pw-$label" "playwright test $*" 0 passed || { step "pw-$label" "playwright test $*" "$rc" failed; fail=1; }
 }
 

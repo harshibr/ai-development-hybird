@@ -46,6 +46,7 @@ CI_APT              space-separated extra Ubuntu packages needed (for example ff
 CI_SECRETS          space-separated NAMES (never values) of environment variables the project needs that are secret, taken from .env.example and the code
 CI_ENV              space-separated NAME=value pairs of NON-secret environment variables the app needs at runtime that GitHub's machine will not have, because .env is not committed. Include EVERY variable the code reads without a fallback and that .env.example lists (JWT_SECRET, SESSION_SECRET ...) with a throwaway test value that is clearly not real, for example JWT_SECRET=ci-test-secret-not-real. Values must not contain spaces. Never put a real secret here. Empty if none.
 TEST_DATA_CLEAN_CMD one shell command that deletes ONLY throwaway test data (fake users the tests registered, and their records) from the LOCAL dev database, never anything else. It runs before each local test run. Use the project's real database tool and local address/port from START_CMD (for example mongosh --quiet "<local uri>" --eval "..."). Match only the test accounts' email pattern the tests use (for example addresses ending @test.test). Empty if the project has no database or tests create no data.
+ISOLATION RULES (checked automatically, a violation is sent back to you): the platform runs several tasks side by side, so START_CMD must NEVER use a fixed port or a fixed data folder. Any database/cache it launches must listen on ${AIDEV_DB_PORT:-<default>} and keep its data in ${AIDEV_DB_DIR:-<default folder>}; the app itself must listen on ${PORT:-<default>}; the connection string must use the same ${AIDEV_DB_PORT:-<default>}. TEST_DATA_CLEAN_CMD must use ${AIDEV_DB_PORT:-<default>} too. Never use docker or containers in START_CMD.
 If you cannot decide something without the developer (a secret, an external service, a real choice), output one line QUESTION=<your short question> and nothing else.
 EOF
 [ -n "$ANSWERS" ] && printf '\nThe developer answered your earlier questions: %s\n' "$ANSWERS"
@@ -88,6 +89,9 @@ for attempt in 1 2 3; do
 
   write_generated "$ANS" || { warn "Claude's answer had no START_CMD"; PREV="$ANS"; FEEDBACK="no START_CMD line was found"; continue; }
   ok "Claude wrote config/generated.env"
+  # generic isolation rules (not project-specific): feed any violation back into the retry loop
+  if ISO=$(node "$ROOT/scripts/aidev.js" isolation-check "$GEN" 2>&1); then ok "task-isolation check passed"; else
+    warn "$ISO"; PREV="$ANS"; FEEDBACK="$ISO"; mv "$GEN" "$RUN_DIR/generated.rejected" 2>/dev/null; continue; fi
   sed -n '2,$p' "$GEN" | sed 's/^/     /'
 
   [ "$VERIFY" = 1 ] || exit 0

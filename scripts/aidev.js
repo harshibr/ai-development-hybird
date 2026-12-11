@@ -88,13 +88,18 @@ function effectiveConfig() { // same precedence as scripts/lib.sh (generated < p
 function isolationProblems(cfg = effectiveConfig()) {
   const out = []; const start = cfg.START_CMD || '';
   if (!start) out.push('START_CMD is not set');
-  if (/\b(mongod|redis-server|postgres|pg_ctl|mysqld|mariadbd)\b/.test(start)) {
-    if (!/AIDEV_DB_PORT/.test(start)) out.push('START_CMD starts a database but does not use $AIDEV_DB_PORT (a fixed port would be shared between tasks and with other programs)');
-    if (!/AIDEV_DB_DIR/.test(start)) out.push('START_CMD starts a database but does not use $AIDEV_DB_DIR (data must live in the task\'s own folder)');
+  const DB = /\b(mongod|redis-server|valkey-server|postgres|pg_ctl|mysqld|mariadbd|memcached|cockroach|couchdb|etcd|rabbitmq-server)\b/;
+  if (DB.test(start)) {
+    if (!/AIDEV_DB_PORT/.test(start)) out.push('START_CMD starts a database but does not use ${AIDEV_DB_PORT:-<default>} for its port (a fixed port is shared between tasks and with other programs)');
+    if (!/AIDEV_DB_DIR/.test(start)) out.push('START_CMD starts a database but does not use ${AIDEV_DB_DIR:-<default>} for its data folder (data must live in the task\'s own folder)');
   }
-  if (/\bPORT=\d+/.test(start) && !/\$\{?PORT/.test(start)) out.push('START_CMD hard-codes the app PORT; it must use the PORT the task provides');
-  for (const k of ['TEST_DATA_CLEAN_CMD', 'DB_DUMP_CMD']) if (/127\.0\.0\.1:\d{4,5}|localhost:\d{4,5}/.test(cfg[k] || '') && !/AIDEV_DB_PORT/.test(cfg[k])) out.push(`${k} points at a fixed database port (use $AIDEV_DB_PORT)`);
-  if (/(^|[\s=])\/(home|etc|var)\//.test(start)) out.push('START_CMD touches paths outside the project');
+  if (/\b(docker|docker-compose|podman|kubectl)\b/.test(start)) out.push('START_CMD uses a container runtime: tasks must not touch Docker; start a plain local process instead');
+  if (/\bPORT=\d+/.test(start) && !/\$\{?PORT/.test(start)) out.push('START_CMD hard-codes the app PORT; it must use ${PORT:-<default>}');
+  // any other literal port in the command (--port 27555, -p 5433, host:1234) that is not an env reference
+  const lit = [...start.matchAll(/(--port[= ]|-p\s+|--listen[= ]|--bind[= ][^\s:]*:|(?:127\.0\.0\.1|localhost|0\.0\.0\.0):)(\d{4,5})\b/g)].map((m) => m[2]);
+  if (lit.length) out.push(`START_CMD contains literal port(s) ${[...new Set(lit)].join(', ')}: use ${'${AIDEV_DB_PORT:-...}'} for the database and ${'${PORT:-...}'} for the app`);
+  if (/(^|[\s='"])\/(tmp|var|home|etc|opt|srv)\//.test(start) && !/AIDEV_DB_DIR|\$\{?TMPDIR/.test(start.replace(/\$\{[^}]*\}/g, (m) => (/AIDEV_/.test(m) ? 'AIDEV_DB_DIR' : m)))) out.push('START_CMD writes to a fixed absolute path (use ${AIDEV_DB_DIR:-...}, or a path inside the project)');
+  for (const k of ['TEST_DATA_CLEAN_CMD', 'DB_DUMP_CMD']) if (/(127\.0\.0\.1|localhost|0\.0\.0\.0):\d{4,5}/.test((cfg[k] || '').replace(/\$\{AIDEV_DB_PORT[^}]*\}/g, '')) ) out.push(`${k} points at a literal database port (use \${AIDEV_DB_PORT:-...})`);
   return out;
 }
 const testsSubdir = () => parseEnvFile(path.join(ROOT, 'config/generated.env')).TESTS_SUBDIR || 'tests';
@@ -114,7 +119,7 @@ function taskEnv(st, which = 'task') {
     // synthetic, non-production values only
     DB_URI: `mongodb://127.0.0.1:${p.db}/aidev_${st.id.replace(/[^a-z0-9]/gi, '_')}`, MONGO_URL: `mongodb://127.0.0.1:${p.db}/aidev`,
     TEST_USER_EMAIL: 'aidev-user@example.test', TEST_USER_PASSWORD: 'synthetic-Password-1', TEST_API_TOKEN: 'synthetic-token',
-    NODE_ENV: 'test',
+    NODE_ENV: 'test', AIDEV_WORKERS: process.env.AIDEV_WORKERS || '1', // one Playwright worker: tests share the task's one database, so parallel workers would race
   };
   env.BASE_URL = `http://127.0.0.1:${p.app}`; // explicit: the generated.env value (a fixed port) must not win for a task
   return env;
@@ -260,6 +265,11 @@ function evaluateGate(st) {
   const accOk = !acc || (st.approvals || []).some((x) => x.kind === 'controls' && x.hash === st.controls && !x.revoked);
   const ctlStatus = !ctl ? 'not_executed' : liveCtl !== st.controls ? 'failed' : !accOk ? 'failed' : ctl.status;
   add('controls_intact', ctlStatus, liveCtl !== st.controls ? 'control files differ from the approved manifest RIGHT NOW (checked live, not from the last verify)' : !accOk ? 'controls were changed without a matching human approval' : ctl ? ctl.detail : 'verify has not run');
+  const hl = path.join(d.task, 'hook-log.jsonl'); // proof the project hook really saw (and could have denied) each role's tool calls
+  const ev = fs.existsSync(hl) ? fs.readFileSync(hl, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch (e) { return null; } }).filter((e) => e && e.ev === 'PreToolUse') : [];
+  const seen = (r) => ev.some((e) => e.agent && new RegExp(`(^|:)${r}$`).test(e.agent));
+  const missingRoles = ['tester', 'developer'].filter((r) => !seen(r));
+  add('enforcement_active', !fs.existsSync(hl) ? 'not_executed' : missingRoles.length ? 'failed' : 'passed', !fs.existsSync(hl) ? 'no hook log: the project hook never ran during this task' : missingRoles.length ? `hook never saw tool calls attributed to: ${missingRoles.join(', ')}` : `hook evaluated ${ev.length} tool calls (${ev.filter((e) => e.decision === 'deny').length} denied), incl. tester and developer`);
   const rv = readJSON(path.join(d.evidence, 'review.json'));
   add('independent_review', rv ? (rv.verdict === 'approve' && rv.fingerprint === fpNow ? 'passed' : rv.fingerprint !== fpNow ? 'inconclusive' : 'failed') : 'not_executed', rv ? `verdict=${rv.verdict}${rv.fingerprint !== fpNow ? ' (reviewed a different version of the code)' : ''}` : 'no review recorded');
   for (const it of items) {
@@ -555,8 +565,10 @@ C.verify = () => {
     const ti = runScript(st, 'task', ['scripts/test-integrity.sh'], 'verify-integrity.log');
     set('test_integrity', ti.exit === 0 ? 'passed' : 'failed', { cmd: ti.cmd, exit: ti.exit, log: ti.log });
     const sc = runScript(st, 'task', ['scripts/security-check.sh'], 'verify-security.log');
-    const noAudit = /skipped/.test(sc.out) && sc.exit === 0;
-    set('security', sc.exit !== 0 ? 'failed' : 'passed', { cmd: sc.cmd, exit: sc.exit, log: sc.log, detail: noAudit ? 'passed; note: a dependency audit was skipped for this stack' : undefined });
+    const m = /AUDIT_SUMMARY ran=(\d+) skipped=(\d+)/.exec(sc.out || ''); const ranN = m ? +m[1] : 0, skipN = m ? +m[2] : 1;
+    const waived = (st.approvals || []).some((x) => x.kind === 'waiver:security-audit' && !x.revoked);
+    const incomplete = ranN === 0 || skipN > 0; // a skipped / absent dependency audit is NEVER a silent pass
+    set('security', sc.exit !== 0 ? 'failed' : incomplete ? (waived ? 'passed' : 'skipped') : 'passed', { cmd: sc.cmd, exit: sc.exit, log: sc.log, detail: incomplete ? (waived ? `dependency audit incomplete (ran ${ranN}, skipped ${skipN}) but WAIVED by a human: ${(st.approvals.find((x) => x.kind === 'waiver:security-audit') || {}).reason}` : `dependency audit incomplete (ran ${ranN}, skipped ${skipN}): fix connectivity, or a human may run: aidev waive security-audit "<reason>"`) : `dependency audit ran for ${ranN} manifest(s)` });
     // controls + protected files
     const man = controlsManifest(); const prot = changedFiles(d.code).filter((c) => PROTECTED_IN_CODE.some((rx) => rx.test(c.path)));
     set('controls_intact', man.hash === st.controls && !prot.length ? 'passed' : 'failed', { detail: man.hash !== st.controls ? 'scripts/plugin/settings changed during the task' : prot.length ? 'protected test controls changed: ' + prot.map((p) => p.path).join(', ') : 'control files unchanged' });
@@ -617,7 +629,53 @@ C.complete = () => {
   const g = evaluateGate(st);
   if (!g.ok) { saveState(st, { event: 'complete-refused', blocking: g.blocking }); fail(`REFUSED: not marked complete. Mandatory checks not satisfied: ${g.blocking.join(', ')}`); }
   if (!validApproval(st, 'final')) fail('the human has not approved the final report (node scripts/aidev.js approve final)');
-  st.stage = 'completed'; st.completedAt = now(); saveState(st, { event: 'completed' }); console.log('task COMPLETED (nothing was committed, pushed or deployed).');
+  // the work only exists uncommitted in the worktree: export it and PROVE it re-applies to a clean baseline before we say "completed"
+  const rec = exportPatch(st); const probe = path.join(dirs(st).task, 'recovery-probe');
+  try { const fp = applyPatchClean(st, probe, rec); if (fp !== rec.fingerprint) fail(`REFUSED: exported patch does not reproduce the verified code (fingerprint ${fp})`); }
+  finally { git(PROJECT, ['worktree', 'remove', '--force', probe], { allowFail: true, raw: true }); fs.rmSync(probe, { recursive: true, force: true }); git(PROJECT, ['worktree', 'prune'], { allowFail: true, raw: true }); }
+  st.patch = { file: 'final.patch', sha256: rec.patchSha256, files: rec.files.length, recoveryProven: true };
+  st.stage = 'completed'; st.completedAt = now(); saveState(st, { event: 'completed' }); console.log(`task COMPLETED (nothing was committed, pushed or deployed).\nwork preserved: ${path.relative(ROOT, path.join(dirs(st).task, 'final.patch'))} (${rec.files.length} files; re-applies to a clean baseline: proven). Recover with: node scripts/aidev.js recover ${st.id} --into <dir>`);
+};
+
+// ---------------------------------------------------------------- safe preservation of the work
+function exportPatch(st) { // nothing is ever committed, so the work lives only in the worktree: keep it as a patch + manifest
+  const d = dirs(st); if (!fs.existsSync(path.join(d.code, '.git'))) fail('no worktree to export');
+  const untracked = git(d.code, ['ls-files', '--others', '--exclude-standard']).split('\n').filter((f) => f && !NOISE.test(f));
+  for (const f of untracked) git(d.code, ['add', '-N', '--', f], { allowFail: true, raw: true });
+  const patch = git(d.code, ['diff', 'HEAD', '--binary'], { raw: true }).stdout || '';
+  for (const f of untracked) git(d.code, ['reset', '-q', '--', f], { allowFail: true, raw: true }); // undo intent-to-add: the worktree is left exactly as it was
+  const pf = path.join(d.task, 'final.patch'); writeAtomic(pf, patch);
+  const rec = { exportedAt: now(), baseSha: st.baseSha, branch: st.branch, patchSha256: sha(patch), bytes: patch.length, fingerprint: treeFingerprint(d.code), files: [...git(d.code, ['diff', 'HEAD', '--name-only']).split('\n').filter(Boolean), ...untracked].sort() };
+  writeJSON(path.join(d.task, 'recover.json'), rec); return rec;
+}
+function applyPatchClean(st, into, rec) { // apply the patch to a CLEAN checkout of the baseline; returns the resulting fingerprint
+  const d = dirs(st); const pf = path.join(d.task, 'final.patch');
+  if (sha(fs.readFileSync(pf, 'utf8')) !== rec.patchSha256) fail('final.patch does not match its recorded hash');
+  git(PROJECT, ['worktree', 'add', '-q', '--detach', into, rec.baseSha]);
+  const r = cp.spawnSync('git', ['-C', into, 'apply', '--whitespace=nowarn', pf], { encoding: 'utf8' });
+  if (r.status !== 0) fail('patch does not apply to a clean baseline: ' + (r.stderr || '').trim());
+  return treeFingerprint(into);
+}
+C.recover = (a) => { // aidev recover <taskId> --into <dir> : rebuild the finished change on a clean baseline checkout
+  const id = a._[0] || fail('usage: aidev recover <taskId> --into <dir>'); const st = loadState(id); const d = dirs(st);
+  const rec = readJSON(path.join(d.task, 'recover.json')) || fail('no recover.json: this task never exported its work'); const into = path.resolve(a.into || path.join(d.task, 'recovered'));
+  if (fs.existsSync(into)) fail(`${into} already exists`);
+  const fp = applyPatchClean(st, into, rec);
+  console.log(`recovered into ${into}\n  base ${rec.baseSha.slice(0, 8)}, ${rec.files.length} file(s)\n  fingerprint ${fp === rec.fingerprint ? 'IDENTICAL to the verified one' : 'DIFFERS from the verified one (' + fp + ')'}`);
+  if (fp !== rec.fingerprint) process.exitCode = 1;
+};
+C.waive = async (a) => { // a HUMAN may waive ONE named, skippable check with a written reason; bound to the reason text
+  const st = activeState() || fail('no active task'); const what = a._[0]; const reason = a._.slice(1).join(' ').trim();
+  if (what !== 'security-audit') fail('only "security-audit" can be waived. usage: aidev waive security-audit "<reason>"'); if (reason.length < 10) fail('a written reason (10+ characters) is required');
+  const ok = await recordApproval(st, 'waiver:' + what, sha(reason), a); if (!ok) process.exit(1);
+  st.approvals[st.approvals.length - 1].reason = reason; saveState(st, { event: 'waiver', what, reason }); console.log(`waived ${what}: ${reason}`);
+};
+C.selftest = () => { // does the project hook actually run and deny? (a broken hook must not be trusted silently)
+  const sample = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push origin main' }, cwd: ROOT };
+  const r = cp.spawnSync('node', [path.join(ROOT, 'scripts/aidev-hook.js')], { input: JSON.stringify(sample), encoding: 'utf8', env: { ...process.env, AIDEV_SELFTEST: '1' } });
+  let j = {}; try { j = JSON.parse(r.stdout); } catch (e) { /* no output */ }
+  const ok = r.status === 0 && j.hookSpecificOutput && j.hookSpecificOutput.permissionDecision === 'deny';
+  console.log(ok ? 'hook selftest: OK (git push is denied)' : `hook selftest: FAILED (exit ${r.status}, output ${String(r.stdout).slice(0, 120)}, ${String(r.stderr).slice(0, 120)})`); if (!ok) process.exitCode = 1;
 };
 
 C.block = (a) => { const st = activeState() || fail('no active task'); st.blocked = { reason: a._.join(' ') || 'unspecified', at: now(), from: st.stage }; saveState(st, { event: 'blocked', reason: st.blocked.reason }); console.log('recorded blocker; the session may stop and report it'); };
@@ -650,11 +708,7 @@ C.cleanup = () => {
   const st = activeState(); if (!st) return; const d = dirs(st);
   for (const w of ['task', 'baseline']) { try { runScript(st, w, ['scripts/app.sh', 'stop'], `cleanup-stop-${w}.log`); } catch (e) { /* ignore */ } }
   cleanBaseline(st);
-  if (TERMINAL.has(st.stage) && fs.existsSync(path.join(d.code, '.git'))) { // nothing is ever committed, so keep the work as a patch BEFORE the worktree goes away
-    const patch = path.join(d.task, 'final.patch'); const untracked = git(d.code, ['ls-files', '--others', '--exclude-standard']).split('\n').filter((f) => f && !NOISE.test(f));
-    for (const f of untracked) git(d.code, ['add', '-N', '--', f], { allowFail: true, raw: true });
-    fs.writeFileSync(patch, git(d.code, ['diff', 'HEAD', '--binary'], { raw: true }).stdout || ''); console.log(`work saved as ${path.relative(ROOT, patch)} (apply with: git apply)`);
-  }
+  if (TERMINAL.has(st.stage) && fs.existsSync(path.join(d.code, '.git')) && !fs.existsSync(path.join(d.task, 'recover.json'))) { const rec = exportPatch(st); console.log(`work saved as .aidev/tasks/${st.id}/final.patch (${rec.files.length} files)`); }
   if (TERMINAL.has(st.stage) && fs.existsSync(d.code)) { git(PROJECT, ['worktree', 'remove', '--force', d.code], { allowFail: true, raw: true }); git(PROJECT, ['worktree', 'prune'], { allowFail: true, raw: true }); }
   console.log('runtime stopped' + (TERMINAL.has(st.stage) ? ', worktree removed (branch ' + st.branch + ' kept)' : ''));
 };
@@ -681,6 +735,12 @@ C.rework = (a) => { // review asked for changes (or a check failed): back to imp
   st.stage = 'implement'; st.paused = st.blocked = null; saveState(st, { event: 'rework', reason: a._.join(' ') }); console.log('back to implement; previous review/verify evidence archived in evidence/archive');
 };
 
+C['isolation-check'] = (a) => { // used by scripts/onboard.sh to feed problems back to the model; also usable by hand
+  const f = a._[0]; if (!f) fail('usage: aidev isolation-check <env-file>');
+  const prob = isolationProblems({ ...parseEnvFile(f), ...parseEnvFile(path.join(ROOT, 'config/projects', projectKey() + '.env')) });
+  if (prob.length) { console.log('NOT task-isolated:\n  - ' + prob.join('\n  - ')); process.exitCode = 1; } else console.log('isolation check passed');
+};
+
 C.controls = () => { const m = controlsManifest(); console.log(`${m.hash}  (${Object.keys(m.files).length} control files)`); };
 
 // ---------------------------------------------------------------- CLI plumbing
@@ -689,7 +749,7 @@ function parseArgs(argv) {
   for (; i < argv.length; i++) {
     const t = argv[i];
     if (t === '--') { a._.push(...argv.slice(i + 1)); break; }
-    if (t.startsWith('--')) { const k = t.slice(2); const nxt = argv[i + 1]; if (nxt !== undefined && !nxt.startsWith('--') && ['file', 'expect', 'attest'].includes(k)) { a[k] = nxt; i++; } else a[k] = true; }
+    if (t.startsWith('--')) { const k = t.slice(2); const nxt = argv[i + 1]; if (nxt !== undefined && !nxt.startsWith('--') && ['file', 'expect', 'attest', 'into'].includes(k)) { a[k] = nxt; i++; } else a[k] = true; }
     else a._.push(t);
   }
   return a;
@@ -700,4 +760,4 @@ async function main(argv) {
   try { await fn(parseArgs(argv.slice(1))); } catch (e) { if (e instanceof Fail) { console.error('aidev: ' + e.message); process.exit(1); } throw e; }
 }
 if (require.main === module) main(process.argv.slice(2));
-module.exports = { INFRA_ERR, isolationProblems, effectiveConfig, ROOT, AIDEV, FULL, LIGHT, WORKING, WAITING, TERMINAL, stagesOf, activeState, loadState, saveState, evaluateGate, judgeBaseline, classifyFailure, treeFingerprint, controlsManifest, validApproval, taskDir, dirs, sha, nextHint, CONTROL_DIRS, CONTROL_FILES, PROTECTED_IN_CODE, testsSubdir, C, main };
+module.exports = { exportPatch, applyPatchClean, INFRA_ERR, isolationProblems, effectiveConfig, ROOT, AIDEV, FULL, LIGHT, WORKING, WAITING, TERMINAL, stagesOf, activeState, loadState, saveState, evaluateGate, judgeBaseline, classifyFailure, treeFingerprint, controlsManifest, validApproval, taskDir, dirs, sha, nextHint, CONTROL_DIRS, CONTROL_FILES, PROTECTED_IN_CODE, testsSubdir, C, main };
