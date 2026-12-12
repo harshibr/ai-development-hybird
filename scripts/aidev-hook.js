@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Claude Code hook entry point (PreToolUse / Stop / SubagentStop / SessionStart). Node, no dependencies.
+// Claude Code hook entry point (PreToolUse / Stop / SubagentStart / SubagentStop / SessionStart). Node, no dependencies.
 //
 // What this is, honestly:
 //   - PreToolUse role + protected-path rules are PREVENTIVE for Claude Code's own tool calls (Edit/Write/Bash). Bash matching is
@@ -55,9 +55,9 @@ function decideBash(input, st) {
     const am = seg.match(AIDEV_RE);
     if (am) {
       const c = am[1];
-      if (['approve', 'reject', 'controls-accept', 'waive'].includes(c)) return deny('approvals are the human\'s; agents never run aidev approve/reject/controls-accept/waive');
+      if (['approve', 'reject', 'controls-accept', 'waive', 'extend', 'unblock'].includes(c)) return deny('approvals, budget extensions and unblocking are the human\'s; agents never run aidev approve/reject/controls-accept/waive/extend/unblock');
       if (['release', 'release-report'].includes(c)) return deny('releasing and release reports use the human\'s git/GitHub login: they are run by the human in a terminal, never by an agent');
-      if (sub && !['status', 'exec', 'env'].includes(c)) return deny(`subagents may only run aidev status/exec/env (the orchestrating skill runs "${c}")`);
+      if (sub && !['status', 'exec', 'env', 'quick', 'usage', 'blocker'].includes(c)) return deny(`subagents may only run aidev status/exec/env/quick/usage/blocker (the orchestrating skill runs "${c}")`);
     }
     // writes aimed at protected locations
     const probe = seg.replace(/\d?>&\d|\d?>\s*\/dev\/null|&>\s*\/dev\/null/g, '');
@@ -118,11 +118,21 @@ function decideStop(input, st) {
 function handle(input) {
   const ev = input.hook_event_name;
   if (ev === 'PreToolUse') {
+    const st = readState(); let pre = null;
+    if (st) { try { pre = core.X.agentPre(st, input); } catch (e) { pre = null; } }   // budgets and the blocked state (scripts/aidev-p1.js)
+    if (pre && pre.deny) { // a hook cannot kill an agent: refuse its tool call and, inside a subagent, ask its turn to end
+      const o = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `aidev: ${pre.deny}` } };
+      if (pre.stop && input.agent_type) { o.continue = false; o.stopReason = `aidev: ${pre.deny}`; }
+      return o;
+    }
     const d = decideTool(input);
-    return d && d.decision === 'deny' ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `aidev: ${d.reason}` } } : null;
+    if (d && d.decision === 'deny') return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `aidev: ${d.reason}` } };
+    if (pre && pre.warn) return { systemMessage: pre.warn, hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: pre.warn } };
+    return null;
   }
+  if (ev === 'SubagentStart') { const st = readState(); if (st && !core.TERMINAL.has(st.stage)) { try { core.X.agentStarted(st, input); } catch (e) { /* accounting must not break an agent */ } } return null; }
   if (ev === 'Stop') { const r = decideStop(input, readState()); return r ? { decision: 'block', reason: r } : null; }
-  if (ev === 'SubagentStop') { const st = readState(); if (st) core.saveState(st, { event: 'subagent-stop', agent: input.agent_type }); return null; }
+  if (ev === 'SubagentStop') { const st = readState(); if (st && !core.TERMINAL.has(st.stage)) { try { core.X.agentStopHandle(st, input); } catch (e) { /* accounting must not break an agent */ } } return null; } // no state write per stop: the hook log has them, and stops by Claude Code's own internal agents are not ours
   if (ev === 'SessionStart') {
     const st = readState(); if (!st || core.TERMINAL.has(st.stage)) return null;
     return { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `aidev: active task ${st.id} at stage "${st.stage}". Next: ${core.nextHint(st)}. Run "node scripts/aidev.js resume" first if the previous session was interrupted.` } };

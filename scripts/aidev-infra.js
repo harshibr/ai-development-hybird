@@ -46,6 +46,7 @@ module.exports = function register(core) {
       st.blocked = { auto: true, infra, at: now(), from: st.stage, reason: `STOPPED AUTOMATICALLY: the same ${c.class} failure (${c.code}) happened ${n} time(s) in "${step}"${overall ? ` and ${st.infra.failures.length} infrastructure failures were recorded in this task` : ''}. ${OWNER[c.class]}. A human fixes the cause, then runs "node scripts/aidev.js unblock" in a terminal.` };
     }
     saveState(st, { event: stop ? 'auto-blocked' : 'failure', step, class: c.class, code: c.code, count: n });
+    if (stop && st.blocked && X.onBlock) X.onBlock(st, { code: c.code, class: c.class });
     return { stop, classification: c, count: n, limit, infra };
   };
   X.roundOk = (st, step) => { if (st.rounds && st.rounds[step]) { delete st.rounds[step]; saveState(st); } };
@@ -182,8 +183,7 @@ module.exports = function register(core) {
       // 7. baseline checkout (original commit) with its own dependencies
       let baseOk = false;
       if (!failed() || (toolsOk && depsOk)) {
-        cleanBaseline(st); fs.mkdirSync(path.dirname(d.base), { recursive: true });
-        const w = cp.spawnSync('git', ['-C', PROJECT, 'worktree', 'add', '-q', '--detach', d.base, st.baseSha], { encoding: 'utf8' });
+        let w; try { X.prepareBaseline(st); w = { status: 0, stderr: '' }; } catch (e) { w = { status: 1, stderr: String(e.message) }; }
         if (w.status !== 0) log('baseline_checkout', 'failed', w.stderr.trim(), { class: 'infrastructure', code: 'checkout' });
         else {
           const r = cp.spawnSync('node', [path.join(ROOT, 'scripts/aidev-deps.js'), 'install', d.base, '--run-dir', d.runBase], { env: taskEnv(st, 'baseline'), encoding: 'utf8', timeout: (num('AIDEV_DEPS_TIMEOUT_S', 900) + 30) * 1000, maxBuffer: 64 * 1024 * 1024 });
@@ -246,7 +246,7 @@ module.exports = function register(core) {
         }
       }
     } finally {
-      try { stopAll(); cleanBaseline(st); } catch (e) { /* best effort */ }
+      try { stopAll(); X.keepBaseline(st); } catch (e) { /* best effort */ }
       endRun(st, guard);
     }
     // verdict, evidence, bounded retry accounting (re-read: endRun saved a fresh copy)

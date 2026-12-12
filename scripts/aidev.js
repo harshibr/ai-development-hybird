@@ -536,8 +536,8 @@ C['baseline-verify'] = (a) => {
   const guard = beginRun(st, 'baseline-verify');
   try {
     // 1. a SEPARATE checkout of the original commit, so nothing the developer did can leak in
-    cleanBaseline(st);
-    git(PROJECT, ['worktree', 'add', '-q', '--detach', d.base, st.baseSha]);
+    const prep = X.prepareBaseline(st); // reuses the original-commit checkout and its packages only while provably identical
+    console.log(prep.reused ? `baseline environment reused (${prep.ms} ms): same commit, packages and configuration; tests folder and runtime state reset` : `baseline environment created (${prep.reasons[0]})`);
     const tsub = testsSubdir();
     for (const f of ts.files) { const dst = path.join(d.base, tsub, f.path); fs.mkdirSync(path.dirname(dst), { recursive: true }); fs.copyFileSync(path.join(d.code, tsub, f.path), dst); if (sha(fs.readFileSync(dst)) !== f.sha256) fail(`copy of ${f.path} differs`); }
     // 2. run exactly those tests there (existing scripts, baseline runtime namespace)
@@ -549,14 +549,14 @@ C['baseline-verify'] = (a) => {
     const j = judgeBaseline(result, ts.expectations);
     // 3. the baseline tree must still be the baseline (no one edited it while we ran)
     const clean = git(d.base, ['status', '--porcelain', '--', ':!' + tsub]).split('\n').filter((l) => l && !NOISE.test(l)).length === 0;
-    const ev = { verifiedAt: now(), baseSha: st.baseSha, testsetHash: ts.hash, command: r.cmd, exit: r.exit, log: r.log, baselineTreeUntouched: clean, ...j };
+    const ev = { verifiedAt: now(), baseEnv: { reused: prep.reused, reasons: prep.reasons, ms: prep.ms }, baseSha: st.baseSha, testsetHash: ts.hash, command: r.cmd, exit: r.exit, log: r.log, baselineTreeUntouched: clean, ...j };
     if (!clean) { ev.verdict = 'inconclusive'; ev.reasons.push('baseline checkout had unexpected changes'); }
     writeJSON(path.join(d.evidence, 'baseline.json'), ev);
     saveState(st, { event: 'baseline-verify', verdict: ev.verdict });
     console.log(`baseline: ${ev.verdict}`); ev.reasons.forEach((x) => console.log('  - ' + x));
     for (const pf of j.perFile) for (const t of pf.tests) console.log(`  ${pf.file} > ${t.title}: ${t.status}${t.class ? ' (' + t.class + ')' : ''}${t.error ? ' :: ' + t.error.slice(0, 140) : ''}`);
     X.stopDb(d.runBase);
-    cleanBaseline(st, true);
+    X.keepBaseline(st);
     if (ev.verdict === 'red_for_expected_reason') { X.roundOk(st, 'baseline'); console.log('Next: advance'); }
     else {
       process.exitCode = 1;
@@ -817,12 +817,16 @@ function parseArgs(argv) {
   }
   return a;
 }
+// while a task is blocked nothing may move it forward; reading, resuming, recovering and the human's unblock stay available
+const BLOCKED_REFUSES = new Set(['advance', 'save', 'freeze-tests', 'baseline-verify', 'verify', 'review-pack', 'preflight', 'quick', 'complete', 'security-baseline']);
+const BLOCKED_REFUSES_AUTO = new Set(['rework', 'reopen']); // a manual block can still be sent back by the human; an automatic one only by unblock
 async function main(argv) {
   const cmd = argv[0]; const fn = C[cmd];
   if (!fn) { console.error(`aidev commands: ${Object.keys(C).join(' ')}`); process.exit(2); }
-  try { await fn(parseArgs(argv.slice(1))); } catch (e) { if (e instanceof Fail) { console.error('aidev: ' + e.message); process.exit(1); } throw e; }
+  try { const bs = activeState(); if (bs && bs.blocked && (BLOCKED_REFUSES.has(cmd) || (bs.blocked.auto && BLOCKED_REFUSES_AUTO.has(cmd)))) fail(`task is blocked${bs.blocked.code ? ' (' + bs.blocked.code + ')' : ''}: ${bs.blocked.reason}. Report: node scripts/aidev.js blocker. A human clears it with: node scripts/aidev.js unblock (in a terminal)`); await fn(parseArgs(argv.slice(1))); } catch (e) { if (e instanceof Fail) { console.error('aidev: ' + e.message); process.exit(1); } throw e; }
 }
-module.exports = { PORT_BASE, onboardingHash, X, allocPorts, portsOf, taskEnv, runScript, cleanBaseline, beginRun, endRun, isAlive, freePort, parseEnvFile, projectKey, preflightFingerprint, usesBackend, classify, OWNER, git, fail, readJSON, writeJSON, writeAtomic, recordApproval, activeId, PROJECT, NOISE, now, exportPatch, applyPatchClean, INFRA_ERR, isolationProblems, effectiveConfig, ROOT, AIDEV, FULL, LIGHT, WORKING, WAITING, TERMINAL, stagesOf, activeState, loadState, saveState, evaluateGate, judgeBaseline, classifyFailure, treeFingerprint, controlsManifest, validApproval, taskDir, dirs, sha, nextHint, CONTROL_DIRS, CONTROL_FILES, PROTECTED_IN_CODE, testsSubdir, C, main };
+module.exports = { PORT_BASE, onboardingHash, X, allocPorts, portsOf, taskEnv, runScript, cleanBaseline, beginRun, endRun, isAlive, freePort, parseEnvFile, projectKey, preflightFingerprint, usesBackend, classify, OWNER, git, fail, readJSON, writeJSON, writeAtomic, recordApproval, activeId, PROJECT, NOISE, now, exportPatch, applyPatchClean, INFRA_ERR, isolationProblems, effectiveConfig, ROOT, AIDEV, FULL, LIGHT, WORKING, WAITING, TERMINAL, stagesOf, activeState, loadState, saveState, evaluateGate, judgeBaseline, classifyFailure, treeFingerprint, controlsManifest, testsetHashNow, validApproval, taskDir, dirs, sha, nextHint, CONTROL_DIRS, CONTROL_FILES, PROTECTED_IN_CODE, testsSubdir, C, main };
 require('./aidev-release.js')(module.exports);
 require('./aidev-infra.js')(module.exports);
+require('./aidev-p1.js')(module.exports);
 if (require.main === module) main(process.argv.slice(2));

@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 const cp = require('child_process');
 
-const REAL = path.join(__dirname, '..', '..');
+const REAL = process.env.AIDEV_PLATFORM_ROOT || path.join(__dirname, '..', '..'); // AIDEV_PLATFORM_ROOT: benchmark an older copy of the platform
 const NODE22 = path.join(process.env.HOME || '', '.nvm/versions/node/v22.23.3/bin');
 const w = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); };
 const g = (cwd, ...a) => cp.execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
@@ -62,7 +62,8 @@ function writeProject(dir, kind, variant = 'ok') {
   w(path.join(dir, 'vendor/tiny-dep/package.json'), '{"name":"tiny-dep","version":"1.0.0","main":"index.js"}\n');
   w(path.join(dir, 'vendor/tiny-dep/index.js'), 'module.exports = "tiny";\n');
   for (const part of ['backend', 'frontend']) {
-    w(path.join(dir, part, 'package.json'), JSON.stringify({ name: part, version: '1.0.0', dependencies: { 'tiny-dep': 'file:../vendor/tiny-dep' } }, null, 2) + '\n');
+    const delay = Number(process.env.AIDEV_FIXTURE_INSTALL_MS) || 0; // benchmark only: a synthetic install cost (real projects take far longer than this fixture)
+    w(path.join(dir, part, 'package.json'), JSON.stringify({ name: part, version: '1.0.0', ...(delay ? { scripts: { postinstall: `node -e "setTimeout(()=>{},${delay})"` } } : {}), dependencies: { 'tiny-dep': 'file:../vendor/tiny-dep' } }, null, 2) + '\n');
     w(path.join(dir, part, 'server.js'), part === 'frontend' ? FRONTEND : variant === 'fixed-backend' ? BACKEND_FIXED : BACKEND(kind));
     cp.execFileSync('npm', ['install', '--package-lock-only', '--offline', '--no-audit', '--no-fund'], { cwd: path.join(dir, part), stdio: 'ignore', env: { ...process.env, PATH: `${NODE22}:${process.env.PATH}` } });
   }

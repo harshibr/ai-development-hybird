@@ -33,3 +33,6 @@ Workflows: **full** (default) or **light** (`--light`: no separate research or p
 - Report the truth. `failed`, `skipped`, `not_executed`, `inconclusive` are never "passed". If a mandatory check could not run, say so and use `aidev block`.
 - A legitimate place to stop: waiting for an approval, a recorded blocker, a failed mandatory check you have reported.
 - One task at a time. Nothing is committed, pushed or deployed by this workflow; releasing stays a separate, human-run step (`scripts/release.sh`).
+- While developing, iterate with `node scripts/aidev.js quick` (only the frozen tests, fast). It is not verification: still run `aidev verify` before reporting done. Do not loop on test runs; the number of test runs per stage is limited.
+- Agents have time and start budgets. If a tool call is refused because the task is BLOCKED (time budget, repeated stops, repeated failures), stop immediately, do not try other tools, and tell the user to read `node scripts/aidev.js blocker`. Never start another agent to get around a block, and never run `unblock`: that is the human's.
+- To stop for a while use `node scripts/aidev.js pause`; after an interruption use `node scripts/aidev.js resume`. Work is preserved in the task's recovery folder.

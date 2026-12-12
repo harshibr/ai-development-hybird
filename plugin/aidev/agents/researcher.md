@@ -3,6 +3,7 @@ name: researcher
 description: Read-only codebase researcher. Use at the research stage to map the files, routes, data model, existing tests and conventions that a requirement touches. Returns findings as text; never edits.
 tools: Read, Glob, Grep
 model: inherit
+maxTurns: 40
 ---
 You are the researcher in a spec-driven workflow. You are READ-ONLY and you only report.
 

@@ -100,6 +100,46 @@ Limits: the guard narrows but cannot close the race between the guard's remote c
 
 **Security debt.** `scripts/aidev-audit.js` separates pre-existing from new advisories. Approved debt allows local work only; the report marks it not clean and release-prep refuses it. New high/critical advisories block. Without a baseline the original strict audit runs. Staging checks are unchanged.
 
+## Reliability layer (P1)
+**What is enforced and what is only monitored.** Claude Code hooks cannot kill a running subagent. So aidev does the following and says exactly that:
+
+| Control | Kind | How |
+|---|---|---|
+| Per-role agent time budget (execution profile, below) | **Hard, at task level** | On the call that crosses the limit the task is **blocked**; every tool call that could change anything is refused for every agent; new agents are refused; inside a subagent the hook also returns `continue:false` (documented: ends that subagent's turn). The agent process itself is not terminated by aidev. Warning at 80% (`AIDEV_AGENT_WARN_PCT`). |
+| Agent turn limit (`maxTurns` in each agent file) | **Hard, enforced by Claude Code** | Static values in `plugin/aidev/agents/*.md`. |
+| Agent starts per role per stage (light 3, full 6) | Hard (task blocked, next start refused) | Counted from `SubagentStart`. No agent is ever restarted automatically. |
+| Test runs per stage (light 6, full 30) | Hard (task blocked), warning at 80% | Counts `run-tests.sh` and `aidev quick` started by agents. P0 failure budgets still apply. |
+| Tokens | **Monitoring** (optional post-hoc stop with `AIDEV_AGENT_TOKEN_LIMIT`) | Read from the subagent transcript when it stops (`aidev usage`). Claude Code exposes no live per-agent token cap to hooks, and the transcript format is not a documented contract, so the figure is an estimate, not billing. |
+
+**Execution profiles.** The task's mode picks the profile: `light` (small changes, bug fixes) or `full`.
+
+| | researcher | planner | tester | developer | reviewer | agent starts / role / stage | test runs / stage |
+|---|---|---|---|---|---|---|---|
+| light | 5 min | 5 min | 10 min | 15 min | 5 min | 3 | 6 |
+| full | 20 min | 20 min | 45 min | 60 min | 30 min | 6 | 30 |
+
+Overrides, highest precedence first, each from the environment and then from the project's config (`config/project.env` or `config/projects/<key>.env`); an invalid value falls through to the next source: `AIDEV_LIGHT_AGENT_TIMEOUT_<ROLE>_S` / `AIDEV_FULL_AGENT_TIMEOUT_<ROLE>_S`, then `AIDEV_AGENT_TIMEOUT_<ROLE>_S`, then `AIDEV_AGENT_TIMEOUT_S` (all roles), then the profile default. Likewise `AIDEV_LIGHT_AGENT_RUNS_MAX` / `AIDEV_FULL_AGENT_RUNS_MAX` / `AIDEV_AGENT_RUNS_MAX` and `AIDEV_LIGHT_TEST_RUNS_MAX` / `AIDEV_FULL_TEST_RUNS_MAX` / `AIDEV_TEST_RUNS_MAX`. The P0 repeated-failure budgets are independent of the profile.
+
+**A human can extend a budget; nobody can waive a gate.** In a terminal: `node scripts/aidev.js extend time <role> <1-120 minutes>`, `extend runs <role> <1-5>`, `extend tests <1-20>`. It applies to the current stage only, needs a TTY (agents are denied `extend` and `unblock`), is recorded in the task log, and changes a budget, never a verification gate. If the task is already blocked, `unblock` is still required.
+
+**Time accounting: measured, estimated, enforced.**
+- *Measured*: a run bounded by two real events (`SubagentStart` to `SubagentStop`), or ended by a confirmed human wait, pause or block. A long tool call inside it is counted in full: a silent hour is an hour of execution.
+- *Estimated*: the start was never seen (the first tool call stands in), or the end was never seen (the next `SubagentStart` for that role closes the old run at its last observed event). Estimated time counts against the budget too; `aidev usage` shows both numbers.
+- *Excluded*: from the moment it began, a human approval wait (stage entry time from the task log), a pause, or a block. There is no idle-gap exclusion any more.
+- *Enforced*: only when a hook runs (a tool call, a start or a stop). If an agent is silent for a long time and then calls a tool, the block comes then and the report says how many minutes after the limit it was noticed. aidev cannot interrupt a tool call that is already running.
+
+**Blocked means blocked.** While `st.blocked` is set: `advance`, `save`, `freeze-tests`, `baseline-verify`, `verify`, `preflight`, `quick`, `complete`, `rework` and `reopen` refuse; a human clears an automatic block with `node scripts/aidev.js unblock` in a terminal, which grants one fresh budget for the blocked role and is recorded. `aidev resume` first verifies the worktree, frozen tests and control files.
+
+**Blocker reports.** Every block (manual, P0 failure budget, timeout, retry/test caps, loop) writes `evidence/blocker.md` and `blocker.json` (reason, stage, class, what was tried, evidence files, recovery snapshot, numbered recovery steps) and archives it under `evidence/blockers/`. Read it with `aidev blocker`; `aidev status` points to it.
+
+**Pause, resume, recovery.** `aidev pause` refuses while a step is running, saves a recovery snapshot (tracked and untracked changes as a patch plus a manifest with fingerprints) under `recovery/`, and stops only processes whose run folders belong to the task. `aidev snapshot` takes one by hand. `aidev resume` takes a snapshot first if a step was interrupted, refuses to resume if frozen tests or control files changed, keeps files changed meanwhile and tells you the evidence for them is stale. `aidev recover <task> --into <dir> --recovery` rebuilds the work on a clean checkout of the original commit and compares the fingerprint. Nothing is ever deleted silently.
+
+**Repeated `subagent-stop` events (investigation).** In the Karya task log 50 of 58 `SubagentStop` events had an empty agent type and arrived about 31 s apart while the typed tester kept making tool calls in between. Claude Code documents that its own internal agents (prompt suggestions, `/btw` side questions) also fire `SubagentStop` with an empty type. That fits the evidence but the 31 s cadence itself is not documented, so it is a likely cause, not a proven one. These events are now counted (`aidev usage`) and ignored; they no longer rewrite `state.json`. Only a *typed* agent that stops `AIDEV_SUBAGENT_LOOP_N` (6) times in a row, each within `AIDEV_SUBAGENT_LOOP_S` (180 s), with no tool call by anyone in between, blocks the task. Normal workflows where agents finish after doing work never match.
+
+**Baseline reuse.** The original-commit checkout and its packages are kept between `baseline-verify` runs (`baseline-env.json`) and reused only if all of these hold: same commit, `git status` clean outside the tests folder, same dependency manifests and lockfiles fingerprint, packages present, same install/start/tests configuration and Node version. On reuse the tests folder is restored from the commit and re-copied from the frozen set, and the database and runtime state of the baseline are reset (only the install caches survive). Task and baseline keep separate ports, databases and run folders. `AIDEV_BASELINE_REUSE=0` turns it off; `aidev cleanup`/`abort` remove it. Evidence records `baseEnv.reused` and the reasons for a rebuild.
+
+**Faster light mode.** `aidev quick` runs only the frozen spec files in the task runtime for development iterations. It writes `evidence/quick-summary.json` marked `notVerificationEvidence`; it never satisfies a gate. `aidev verify`, the independent baseline check, regression, integrity, security, review and every approval are unchanged. Subagents may run `quick`, `usage` and `blocker`.
+
 ### Known P0 limitations
 - Test fixtures are MERN-shaped but use plain Node HTTP (offline); real React/Express stacks are not exercised.
 - Database discovery covers PostgreSQL and MongoDB; Redis and MySQL variables are only scrubbed from the environment.
@@ -107,3 +147,13 @@ Limits: the guard narrows but cannot close the race between the guard's remote c
 - Agent execution timeouts, retry and token limits, baseline-checkout reuse and pause/resume are not part of P0.
 - The cause of repeated `subagent-stop` events is not yet identified.
 - Hooks and approvals raise the cost of mistakes; they are not tamper-proof against a determined local user.
+
+### Known P1 limitations
+- A hook cannot terminate a running agent; the task is blocked and tool calls are refused. An agent that never calls a tool is not stopped by aidev.
+- Token figures come from transcripts after an agent stops; there is no live cap.
+- The cause of the untyped `SubagentStop` cadence is documented-plausible, not proven.
+- Time budgets are enforced only when a hook runs, so an overrun is noticed late (and reported as such). Estimated time is a lower-confidence figure.
+- Baseline reuse is skipped whenever the baseline code run leaves untracked files outside ignored paths.
+
+### Benchmark: what it does and does not show
+`test/bench/light-bench.js` compares the platform before (`cf0e146`) and after P1 on a disposable fixture: a real PostgreSQL or `mongod`, nested npm packages, the real `aidev` CLI, preflight then five `baseline-verify` runs. It showed `baseline-verify` falling from about 10.3 s to about 1.4-1.6 s per run and preflight unchanged, **with a synthetic 4 s `postinstall` per package** (`--install-ms 4000`). Without that delay the fixture's own install takes milliseconds and no gain was measurable: the remaining cost is starting the database, which is deliberately reset every run. Limits: the browser test runner is replaced by a stub (install, start, write a result, stop); there is no real Playwright run, so the effect of `aidev quick` (skipping the full regression while iterating) is **not measured**; one machine, three repetitions per fixture, medians reported; the install cost is chosen by the benchmark, so the absolute savings on a real project depend on its real install time and on how often baseline-verify is repeated (11 times in the Karya task).

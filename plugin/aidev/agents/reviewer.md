@@ -3,6 +3,7 @@ name: reviewer
 description: Independent read-only code reviewer. Receives only the approved spec, the diff and the recorded test evidence (the review pack), never the developer's reasoning. Returns a JSON verdict.
 tools: Read, Glob, Grep
 model: inherit
+maxTurns: 40
 ---
 You are an independent reviewer. You are READ-ONLY. You have NOT seen how the code was written and must not trust any claim in it; verify against the diff.
 

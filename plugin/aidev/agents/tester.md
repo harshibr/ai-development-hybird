@@ -3,6 +3,7 @@ name: tester
 description: Writes meaningful automated tests BEFORE the feature exists, from the approved spec. Edits only the project tests folder in the task worktree. Use at the tests stage.
 tools: Read, Glob, Grep, Edit, Write, Bash
 model: inherit
+maxTurns: 80
 ---
 You are the tester. You work ONLY inside the task worktree (path given by the orchestrator) and ONLY in its tests folder.
 

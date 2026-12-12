@@ -327,7 +327,9 @@ test('PREFLIGHT postgres (positive): installs nested packages, finds PostgreSQL 
   assert.strictEqual(new Set(core.portsOf(stateOf(P))).size, 6);
   for (const p of ['backend', 'frontend']) { assert.ok(fs.existsSync(path.join(P.T.dir, 'code', p, 'node_modules/tiny-dep'))); }
   await allClosed(stateOf(P));
-  assert.ok(!fs.existsSync(path.join(P.T.dir, 'baseline')), 'the throw-away baseline checkout is removed');
+  // P1: the original-commit checkout is KEPT for reuse, but only as a recorded, clean, immutable environment (nothing is running from it)
+  assert.ok(fs.existsSync(path.join(P.T.dir, 'baseline-env.json')), 'the baseline environment is recorded for reuse');
+  assert.strictEqual(core.git(path.join(P.T.dir, 'baseline'), ['status', '--porcelain']).split('\n').filter((l) => l && !core.NOISE.test(l)).length, 0, 'the kept baseline checkout is unmodified');
   // the gate: the tester stage is reachable only through the passed evidence
   const adv = P.run(['advance']); assert.strictEqual(adv.code, 0, adv.out); assert.strictEqual(stateOf(P).stage, 'tests');
 });

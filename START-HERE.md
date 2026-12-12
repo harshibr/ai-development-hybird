@@ -347,6 +347,10 @@ Run `scripts/doctor.sh` first. It lists what is wrong and how to fix it.
 | GitHub shows a red run | `scripts/repair.sh` (explains why; fix it in a new `/aidev:develop` task) |
 | Want a human-style check of the site | `scripts/explore.sh --target staging` |
 | Claude stopped after repeated failed checks | read its report, it stops on purpose |
+| The task says it is blocked (time budget, loop, repeated failure) | `node scripts/aidev.js blocker` explains it; then `node scripts/aidev.js resume` and, in your terminal, `node scripts/aidev.js unblock` |
+| An agent hit its time or run budget and the work is legitimately bigger | `node scripts/aidev.js extend time <role> <minutes>` (or `runs`, `tests`) in your terminal, then `node scripts/aidev.js unblock` |
+| I need to stop for a while | `node scripts/aidev.js pause`, later `node scripts/aidev.js resume` (changes are saved in the task's recovery folder) |
+| I want to rebuild unfinished work somewhere clean | `node scripts/aidev.js recover <task> --into <dir> --recovery` |
 | Preflight says a port, database tool or dependency is broken | read the failing check, fix it, run `node scripts/aidev.js preflight` again |
 | Task stopped automatically (repeated failure) | read `node scripts/aidev.js status`, fix the cause, then `node scripts/aidev.js unblock` in your terminal |
 | Existing dependency advisories block the task | `node scripts/aidev.js security-baseline`, then (if you accept the debt) `node scripts/aidev.js approve security-debt` |
