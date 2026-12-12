@@ -347,6 +347,9 @@ Run `scripts/doctor.sh` first. It lists what is wrong and how to fix it.
 | GitHub shows a red run | `scripts/repair.sh` (explains why; fix it in a new `/aidev:develop` task) |
 | Want a human-style check of the site | `scripts/explore.sh --target staging` |
 | Claude stopped after repeated failed checks | read its report, it stops on purpose |
+| Preflight says a port, database tool or dependency is broken | read the failing check, fix it, run `node scripts/aidev.js preflight` again |
+| Task stopped automatically (repeated failure) | read `node scripts/aidev.js status`, fix the cause, then `node scripts/aidev.js unblock` in your terminal |
+| Existing dependency advisories block the task | `node scripts/aidev.js security-baseline`, then (if you accept the debt) `node scripts/aidev.js approve security-debt` |
 
 ## Where things are
 | Thing | Where |

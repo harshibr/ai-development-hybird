@@ -36,6 +36,9 @@ if [ -n "$URL_OVERRIDE" ]; then [ "$TARGET" != dev ] || die "--url needs --targe
 API_URL_USE="$API_OVERRIDE"
 if [ -z "$API_URL_USE" ]; then case "$TARGET" in staging) API_URL_USE="${STAGING_API_URL:-}" ;; live) API_URL_USE="${LIVE_API_URL:-}" ;; esac; fi
 
+# HYBRID: inside a task the API can live on its own port (aidev sets API_URL = http://127.0.0.1:$AIDEV_BACKEND_PORT)
+[ -z "$API_URL_USE" ] && [ "$TARGET" = dev ] && API_URL_USE="${API_URL:-}"
+
 # Which browsers: the fast local loop uses one (LOCAL_BROWSERS, default chromium); the real-site targets use all (REMOTE_BROWSERS).
 if [ "$TARGET" = dev ]; then BROWSERS="${LOCAL_BROWSERS:-chromium}"; else BROWSERS="${REMOTE_BROWSERS:-chromium firefox}"; fi
 BPROJ=(); for b in $BROWSERS; do BPROJ+=("--project=$b"); done

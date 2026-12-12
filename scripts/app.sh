@@ -55,6 +55,20 @@ explain_port_clash() {
 
 case "${1:-status}" in
   install)
+    # HYBRID: Node packages are found and installed automatically (every nested package, right package manager, workspaces once).
+    # INSTALL_CMD is then only run for what Node tooling cannot cover (pip, bundle, go ...), or when INSTALL_MODE=command.
+    if [ "${INSTALL_MODE:-auto}" != command ] && [ -f "$ROOT/scripts/aidev-deps.js" ] && command -v node >/dev/null 2>&1; then
+      PLAN_N="$(node "$ROOT/scripts/aidev-deps.js" plan "$CODE_DIR" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).installs.length)}catch(e){console.log(0)}})')"
+      if [ "${PLAN_N:-0}" -gt 0 ]; then
+        info "Installing dependencies (auto-detected, $PLAN_N package folder(s))"
+        DEPS_FLAG="--force"; [ "${2:-}" = "--if-changed" ] && [ "${INSTALL_ALWAYS:-0}" != 1 ] && DEPS_FLAG=""
+        node "$ROOT/scripts/aidev-deps.js" install "$CODE_DIR" $DEPS_FLAG --run-dir "$RUN_DIR" || exit 1
+        if [ -n "${INSTALL_CMD:-}" ] && printf '%s' "$INSTALL_CMD" | grep -qE '(^|[ ;&|])(pip3?|poetry|pipenv|bundle|composer|cargo|go|mvn|gradle|dotnet|mix|uv)( |$)'; then
+          info "Installing (non-Node part): $INSTALL_CMD"; (cd "$CODE_DIR" && bash -c "$INSTALL_CMD") || exit 1
+        fi
+        exit 0
+      fi
+    fi
     [ -n "${INSTALL_CMD:-}" ] || { warn "no INSTALL_CMD for this project"; exit 0; }
     # "install --if-changed" (used by start): skip when no dependency file changed since the last good install.
     # INSTALL_ALWAYS=1 (in config/projects/<project>.env) turns the skipping off, for projects whose install command does more than fetch packages.
@@ -80,7 +94,9 @@ case "${1:-status}" in
     else warn "App did not answer on $BASE_URL${HEALTH_PATH} within 90s. See: scripts/app.sh logs"; explain_port_clash; exit 1; fi ;;
   stop)
     if running; then pid="$(cat "$PIDFILE")"; kill -- -"$pid" 2>/dev/null || kill "$pid" 2>/dev/null; rm -f "$PIDFILE" "$RUN_DIR/app.port"; ok "stopped"
-    else rm -f "$PIDFILE" "$RUN_DIR/app.port"; ok "not running"; fi ;;
+    else rm -f "$PIDFILE" "$RUN_DIR/app.port"; ok "not running"; fi
+    # HYBRID: a database started inside START_CMD daemonizes out of the app's process group; stop the one in THIS runtime folder
+    [ -n "${AIDEV_DB_DIR:-}" ] && aidev_stop_db "$AIDEV_DB_DIR" ;;
   restart) "$0" stop; "$0" start ;;
   status) running && ok "running -> $BASE_URL" || warn "not running" ;;
   logs) tail -n 100 -f "$LOGFILE" ;;

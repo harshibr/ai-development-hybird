@@ -46,6 +46,12 @@ if command -v node >/dev/null 2>&1; then
   if node "$ROOT/scripts/aidev.js" selftest >/dev/null 2>&1; then good "enforcement hook works (it denies git push)"; else fail "the enforcement hook self-test failed" "node scripts/aidev.js selftest"; fi
 fi
 if [ -f "$ROOT/.claude/settings.json" ]; then good ".claude/settings.json (project permissions and hooks)"; else fail ".claude/settings.json is missing" "re-clone the platform repository"; fi
+# HYBRID: database tools (only needed when a project starts a database). They may be installed but not on PATH: the platform finds them.
+_tools="$(bash "$ROOT/scripts/tools.sh" report 2>/dev/null)"
+for _t in initdb pg_ctl mongod; do
+  _p="$(printf '%s\n' "$_tools" | sed -n "s/^$_t=//p")"
+  if [ -n "$_p" ] && [ "$_p" != MISSING ]; then good "$_t found: $_p"; else soft "$_t not found (only needed for projects that start that database)" "install it, or set AIDEV_PG_BIN / AIDEV_MONGO_BIN (a folder) in .env or the project env file"; fi
+done
 nx=0; for f in "$ROOT"/scripts/*.sh "$ROOT"/scripts/aidev*.js; do [ -x "$f" ] || nx=$((nx + 1)); done
 if [ "$nx" = 0 ]; then good "scripts are executable"; else soft "$nx script(s) are not executable" "scripts/setup.sh  (it fixes the permissions)"; fi
 if [ -d "$HOME/.cache/ms-playwright" ]; then good "Playwright browsers are downloaded"; else note "Playwright browsers download on the first test run. On a fresh Ubuntu, once: sudo npx playwright install-deps   (system libraries for Chromium and Firefox)"; fi

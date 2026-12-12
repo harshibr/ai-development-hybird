@@ -48,6 +48,7 @@ Application repositories are cloned into `workspace/code` (git-ignored). Runtime
 |---|---|---|
 | 1. Onboard | `/aidev:onboard <repo-url or local git path>` | Loads the application, Claude derives install/start/test commands, they are checked for task isolation (disposable DB on `$AIDEV_DB_PORT`/`$AIDEV_DB_DIR`, app on `$PORT`, no fixed ports/paths, no docker) and proven by starting the app and running the API tests. **You approve the commands in your terminal:** `node scripts/aidev.js approve onboarding` |
 | 2. Develop | `/aidev:develop <requirement>` | Full mode (below). `--light` for small changes, `--no-ui` when no browser test applies. `/aidev:develop` alone resumes the active task |
+| 3a. Preflight | automatic | after the plan approval, `node scripts/aidev.js preflight` creates the worktree, installs dependencies, finds PostgreSQL/MongoDB tools, starts task and baseline stacks on separate ports and proves they are healthy and separate **before** any tester agent starts. Repeated infrastructure failures stop the task |
 | 3. Approve | in your terminal | `node scripts/aidev.js approve spec` (and `plan` in full mode). Each shows the document and needs a typed phrase |
 | 4. Verify | automatic | tests-first baseline check on the original commit, implementation, `aidev verify`, independent review (with rework rounds if the reviewer finds problems) |
 | 5. Final | in your terminal | read `.aidev/tasks/<id>/report.md`, then `node scripts/aidev.js approve final` and `node scripts/aidev.js complete` |
@@ -120,3 +121,10 @@ docs/               HYBRID.md (architecture and enforcement matrix), DEPLOYMENT-
 - One application and one task at a time. Node-based applications were the validated stack.
 - Never put secrets in files: they belong in `.env` and GitHub secrets. Agents cannot read `.env`.
 - More detail: `docs/HYBRID.md`.
+
+## Reliability layer (preflight, ports, security debt)
+- Each task gets six distinct ports (frontend, backend, database for the task and for the baseline). START_CMD reads `PORT`, `AIDEV_FRONTEND_PORT`, `AIDEV_BACKEND_PORT`, `AIDEV_DB_PORT`, `AIDEV_DB_DIR`.
+- Dependencies are installed automatically for every nested package (npm, yarn, pnpm or bun by lockfile). `INSTALL_MODE=command` keeps a custom `INSTALL_CMD`.
+- PostgreSQL and MongoDB tools are found automatically and only appended to your PATH. Overrides: `AIDEV_PG_BIN`, `AIDEV_MONGO_BIN`, `EXTRA_PATH`.
+- Failures are classified (infrastructure, application, test, security, unknown). The same infrastructure failure twice, or any other failure three times, stops the task; `node scripts/aidev.js unblock` needs a terminal. Tunables: `AIDEV_INFRA_SAME`, `AIDEV_SAME_FAILURE_MAX`, `AIDEV_INFRA_TOTAL`, `AIDEV_INFRA_RETRIES`, `AIDEV_READY_WAIT_S`, `AIDEV_STEP_TIMEOUT_S`, `API_HEALTH_PATH`.
+- Existing dependency advisories are recorded as a baseline (`node scripts/aidev.js security-baseline`). A human can approve them as debt (`node scripts/aidev.js approve security-debt`, terminal only); such a task is never reported security-clean and `release-prep` refuses it. New high or critical advisories always block. Staging security checks are unchanged.

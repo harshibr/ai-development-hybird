@@ -88,3 +88,22 @@ Flow: `/aidev:develop` -> final approval -> `aidev complete` (verified `final.pa
 | `aidev release-report [task] [--wait N]` | human (uses `gh`) | CI per workflow, deploy-staging job, staging tests, and the commit the staging health endpoint reports. SUCCESS only if all pass and the commit equals the pushed one. A different, older, or unreported commit is never success; a missing health commit is "unverified" with a proposed fix. Notes "DEPLOYED WITH CI FAILED/PENDING" because Coolify deploys independently (accepted MVP limit). |
 
 Limits: the guard narrows but cannot close the race between the guard's remote check and the push itself; it is also replaced by the project's own `core.hooksPath` hooks for that one push. Local tests use a bare origin, stub gates, a stub `gh` and a local health server: they do not prove real GitHub Actions or Coolify behaviour.
+
+## Reliability layer (P0)
+**Preflight.** A new stage between plan approval and tests. `aidev preflight` checks Node version, isolation rules, six distinct free ports, database tools, dependencies for task and baseline, the security baseline, then starts both stacks together and verifies database, API, frontend, process ownership and that task and baseline share nothing. Evidence is `evidence/preflight.json`, bound to a fingerprint; `advance` and the completion gate refuse without current evidence. Tester agents cannot start before it passes.
+
+**Ports and environment.** `PORT`, `AIDEV_FRONTEND_PORT`, `AIDEV_BACKEND_PORT`, `AIDEV_DB_PORT`, `AIDEV_DB_DIR`, `AIDEV_RUNTIME`. Database variables inherited from the shell are removed from task environments.
+
+**Tool discovery.** `scripts/tools.sh` appends known PostgreSQL/MongoDB folders to PATH (never replaces it). Project env files cannot set `PATH`, `HOME`, `LD_*` or `NODE_OPTIONS`.
+
+**Failure classes and budget.** `scripts/aidev-classify.js` assigns infrastructure, application, test, security or unknown with a stable signature. The same infrastructure failure twice, the same other failure three times, or six infrastructure failures in total stops the task (auto-block).
+
+**Security debt.** `scripts/aidev-audit.js` separates pre-existing from new advisories. Approved debt allows local work only; the report marks it not clean and release-prep refuses it. New high/critical advisories block. Without a baseline the original strict audit runs. Staging checks are unchanged.
+
+### Known P0 limitations
+- Test fixtures are MERN-shaped but use plain Node HTTP (offline); real React/Express stacks are not exercised.
+- Database discovery covers PostgreSQL and MongoDB; Redis and MySQL variables are only scrubbed from the environment.
+- The dependency audit covers npm projects only (yarn, pnpm and Python audits are not implemented).
+- Agent execution timeouts, retry and token limits, baseline-checkout reuse and pause/resume are not part of P0.
+- The cause of repeated `subagent-stop` events is not yet identified.
+- Hooks and approvals raise the cost of mistakes; they are not tamper-proof against a determined local user.
