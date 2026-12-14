@@ -14,8 +14,8 @@ GEN="$ROOT/config/generated.env"
 [ -f "$GEN" ] && [ "$FORCE" = 0 ] && { ok "Already onboarded (config/generated.env). Use --force to redo."; exit 0; }
 command -v claude >/dev/null || die "Claude CLI not found. Install it and log in, or set START_CMD etc. in config/project.env"
 
-KEYS="INSTALL_CMD BUILD_CMD START_CMD UNIT_TEST_CMD PORT HEALTH_PATH BASE_URL TESTS_SUBDIR UPLOADS_DIR DB_DUMP_CMD CI_RUNTIME CI_RUNTIME_VERSION CI_SERVICES CI_APT CI_SECRETS CI_ENV TEST_DATA_CLEAN_CMD"
-FACTS="mongod=$(command -v mongod >/dev/null && echo yes || echo no) docker=$(command -v docker >/dev/null && echo yes || echo no) python3=$(command -v python3 >/dev/null && echo yes || echo no) node=$(node -v 2>/dev/null || echo no)"
+KEYS="INSTALL_CMD BUILD_CMD START_CMD UNIT_TEST_CMD PORT HEALTH_PATH API_HEALTH_PATH BASE_URL TESTS_SUBDIR UPLOADS_DIR DB_DUMP_CMD CI_RUNTIME CI_RUNTIME_VERSION CI_SERVICES CI_APT CI_SECRETS CI_ENV TEST_DATA_CLEAN_CMD"
+FACTS="mongod=$(command -v mongod >/dev/null && echo yes || echo no) postgres=$(command -v initdb >/dev/null && echo yes || echo no) docker=$(command -v docker >/dev/null && echo yes || echo no) python3=$(command -v python3 >/dev/null && echo yes || echo no) node=$(node -v 2>/dev/null || echo no)"
 ANSWERS=""; PREV=""; FEEDBACK=""
 
 make_prompt() {
@@ -46,7 +46,7 @@ CI_APT              space-separated extra Ubuntu packages needed (for example ff
 CI_SECRETS          space-separated NAMES (never values) of environment variables the project needs that are secret, taken from .env.example and the code
 CI_ENV              space-separated NAME=value pairs of NON-secret environment variables the app needs at runtime that GitHub's machine will not have, because .env is not committed. Include EVERY variable the code reads without a fallback and that .env.example lists (JWT_SECRET, SESSION_SECRET ...) with a throwaway test value that is clearly not real, for example JWT_SECRET=ci-test-secret-not-real. Values must not contain spaces. Never put a real secret here. Empty if none.
 TEST_DATA_CLEAN_CMD one shell command that deletes ONLY throwaway test data (fake users the tests registered, and their records) from the LOCAL dev database, never anything else. It runs before each local test run. Use the project's real database tool and local address/port from START_CMD (for example mongosh --quiet "<local uri>" --eval "..."). Match only the test accounts' email pattern the tests use (for example addresses ending @test.test). Empty if the project has no database or tests create no data.
-ISOLATION RULES (checked automatically, a violation is sent back to you): the platform runs several tasks side by side, so START_CMD must NEVER use a fixed port or a fixed data folder. Any database/cache it launches must listen on ${AIDEV_DB_PORT:-<default>} and keep its data in ${AIDEV_DB_DIR:-<default folder>}; the app itself must listen on ${PORT:-<default>}; the connection string must use the same ${AIDEV_DB_PORT:-<default>}. TEST_DATA_CLEAN_CMD must use ${AIDEV_DB_PORT:-<default>} too. Never use docker or containers in START_CMD.
+ISOLATION RULES (checked automatically, a violation is sent back to you): the platform runs several tasks side by side, so START_CMD must NEVER use a fixed port or a fixed data folder. Any database/cache it launches must listen on ${AIDEV_DB_PORT:-<default>} and keep its data in ${AIDEV_DB_DIR:-<default folder>}; the FRONTEND (or the only server) must listen on ${PORT:-<default>}; a SEPARATE BACKEND/API server must listen on ${AIDEV_BACKEND_PORT:-<default>} and the frontend must reach it through that same port (pass it through the environment variable or proxy setting the frontend reads, for example VITE_API_URL=http://127.0.0.1:${AIDEV_BACKEND_PORT:-<default>}); NEVER write a literal PORT=5000 or similar. Run the frontend and the backend as separate processes from the project root, for example (cd backend && node src/index.js) & cd frontend && exec npx vite --port ${PORT:-3000}. Write database tools by plain name (initdb, pg_ctl, createdb, mongod): the platform finds them on this machine; never write an absolute tool path, never set PATH=. Set API_HEALTH_PATH to a URL path on the backend that answers 2xx/3xx only when it really works (for example one that touches the database), when there is a separate backend. The connection string must use the same ${AIDEV_DB_PORT:-<default>}. TEST_DATA_CLEAN_CMD must use ${AIDEV_DB_PORT:-<default>} too. Never use docker or containers in START_CMD.
 If you cannot decide something without the developer (a secret, an external service, a real choice), output one line QUESTION=<your short question> and nothing else.
 EOF
 [ -n "$ANSWERS" ] && printf '\nThe developer answered your earlier questions: %s\n' "$ANSWERS"
@@ -100,7 +100,12 @@ for attempt in 1 2 3; do
   : > "$LOG_DIR/app.log"
   if "$ROOT/scripts/app.sh" start >"$RUN_DIR/verify.out" 2>&1 && "$ROOT/scripts/run-tests.sh" api >>"$RUN_DIR/verify.out" 2>&1; then
     "$ROOT/scripts/app.sh" stop >/dev/null 2>&1
-    ok "Verified: the app starts and answers. Onboarding done."; exit 0
+    ok "Verified: the app starts and answers."
+    # HYBRID: record which dependency advisories ALREADY exist, so a task is only blamed for the ones it adds (needs the registry; failure is not fatal here)
+    node "$ROOT/scripts/aidev.js" security-baseline 2>&1 | sed 's/^/     /' || warn "security baseline could not be recorded now; the preflight will try again"
+    # P2: propose the users/seed/cleanup definition for PostgreSQL or MongoDB projects (never fatal, never active until a human approves it)
+    "$ROOT/scripts/onboard-helpers.sh" || warn "test helpers could not be proposed now: see docs/ONBOARDING.md"
+    ok "Onboarding done."; exit 0
   fi
   "$ROOT/scripts/app.sh" stop >/dev/null 2>&1
   warn "Verification failed"

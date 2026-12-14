@@ -83,6 +83,15 @@ node scripts/aidev.js approve onboarding      # type the phrase it asks for
 ```
 Per-project manual overrides go in `config/projects/<name>.env` (they win over the generated file; git-ignored).
 
+**Not sure what to do next? Ask the platform.**
+```bash
+node scripts/aidev.js next                    # the next required action, with the exact command
+node scripts/aidev.js approve                 # no argument: shows the ONE pending approval; you type the phrase
+```
+`approve` with no argument never chooses for you: with two approvals pending it lists both commands. In VS Code, **Terminal > Run Task > `AIDEV: approve pending`** does the same in the integrated terminal (you still type the phrase).
+
+**Database test helpers (PostgreSQL or MongoDB projects).** Onboarding also proposes how to log in, create synthetic test users, seed and clean test data (`workspace/code/tests/helpers/`). They are shown in `onboard-review`, included in the approval (any change invalidates it), validated against the task's own database in every preflight, and protected from agents. Details, safety rules and error codes: `docs/ONBOARDING.md`.
+
 Then, if the project has a file called `.env.example`, copy it to `workspace/code/.env` and fill it in. This is the project's own env (database address, secret keys).
 
 So you have **three places** for env files. Each one has its own job:
@@ -347,6 +356,13 @@ Run `scripts/doctor.sh` first. It lists what is wrong and how to fix it.
 | GitHub shows a red run | `scripts/repair.sh` (explains why; fix it in a new `/aidev:develop` task) |
 | Want a human-style check of the site | `scripts/explore.sh --target staging` |
 | Claude stopped after repeated failed checks | read its report, it stops on purpose |
+| The task says it is blocked (time budget, loop, repeated failure) | `node scripts/aidev.js blocker` explains it; then `node scripts/aidev.js resume` and, in your terminal, `node scripts/aidev.js unblock` |
+| An agent hit its time or run budget and the work is legitimately bigger | `node scripts/aidev.js extend time <role> <minutes>` (or `runs`, `tests`) in your terminal, then `node scripts/aidev.js unblock` |
+| I need to stop for a while | `node scripts/aidev.js pause`, later `node scripts/aidev.js resume` (changes are saved in the task's recovery folder) |
+| I want to rebuild unfinished work somewhere clean | `node scripts/aidev.js recover <task> --into <dir> --recovery` |
+| Preflight says a port, database tool or dependency is broken | read the failing check, fix it, run `node scripts/aidev.js preflight` again |
+| Task stopped automatically (repeated failure) | read `node scripts/aidev.js status`, fix the cause, then `node scripts/aidev.js unblock` in your terminal |
+| Existing dependency advisories block the task | `node scripts/aidev.js security-baseline`, then (if you accept the debt) `node scripts/aidev.js approve security-debt` |
 
 ## Where things are
 | Thing | Where |

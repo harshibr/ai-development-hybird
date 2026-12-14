@@ -13,23 +13,24 @@ const path = require('path');
 const crypto = require('crypto');
 const net = require('net');
 const cp = require('child_process');
+const { classify, OWNER } = require('./aidev-classify.js');
 
 const ROOT = path.resolve(process.env.AIDEV_ROOT || path.join(__dirname, '..'));
 const AIDEV = path.join(ROOT, '.aidev');
 const PROJECT = path.join(ROOT, 'workspace', 'code'); // the loaded project (its own git repo)
 
 // ---------------------------------------------------------------- stages
-const FULL = ['created', 'research', 'spec', 'awaiting_spec_approval', 'plan', 'awaiting_plan_approval', 'tests', 'baseline', 'implement', 'verify', 'review', 'awaiting_final_approval', 'completed'];
+const FULL = ['created', 'research', 'spec', 'awaiting_spec_approval', 'plan', 'awaiting_plan_approval', 'preflight', 'tests', 'baseline', 'implement', 'verify', 'review', 'awaiting_final_approval', 'completed'];
 const LIGHT = FULL.filter((s) => !['research', 'plan', 'awaiting_plan_approval'].includes(s)); // same mandatory checks, fewer documents
-const WORKING = new Set(['tests', 'baseline', 'implement', 'verify', 'review']);   // stages where the main thread must not just stop silently
+const WORKING = new Set(['preflight', 'tests', 'baseline', 'implement', 'verify', 'review']);   // stages where the main thread must not just stop silently
 const WAITING = new Set(['awaiting_spec_approval', 'awaiting_plan_approval', 'awaiting_final_approval']);
 const TERMINAL = new Set(['completed', 'aborted']);
 const stagesOf = (st) => (st.mode === 'light' ? LIGHT : FULL);
 
 // control files that agents must not modify (detective check at the gate; preventive check in the hook)
-const CONTROL_DIRS = ['scripts', 'deploy', 'templates', 'plugin', '.claude', 'test'];
+const CONTROL_DIRS = ['scripts', 'deploy', 'templates', 'plugin', '.claude', '.vscode', 'test'];
 const CONTROL_FILES = ['CLAUDE.md', 'docs/project-rules.md', 'config/project.env'];
-const PROTECTED_IN_CODE = [/^tests\/playwright\.config\.[jt]s$/, /^tests\/helpers\/fixtures\.[jt]s$/, /^tests\/package(-lock)?\.json$/, /^\.github\//];
+const PROTECTED_IN_CODE = [/^tests\/playwright\.config\.[jt]s$/, /^tests\/helpers\/fixtures\.[jt]s$/, /^tests\/helpers\/(app|accounts|db|data|api|selftest)\.[jt]s$/, /^tests\/package(-lock)?\.json$/, /^\.github\//];
 
 // ---------------------------------------------------------------- small helpers
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -72,6 +73,16 @@ function freePort(from) {
   });
 }
 
+// Below Linux's ephemeral range (32768+): the OS hands those numbers to outgoing connections, which can steal a port we just reserved.
+const PORT_BASE = 24100;
+// Several distinct free ports in one go (frontend, backend and database of the task AND of its baseline never overlap).
+async function allocPorts(from, n, exclude = new Set()) {
+  const out = []; let p = from;
+  while (out.length < n) { p = await freePort(p); if (!exclude.has(p)) { out.push(p); exclude.add(p); } p += 1; }
+  return out;
+}
+const portsOf = (st) => ['task', 'baseline'].flatMap((w) => ['app', 'backend', 'db'].map((k) => (st.ports && st.ports[w] ? st.ports[w][k] : 0)));
+
 function parseEnvFile(f) { // KEY=VALUE, same "never executed" idea as scripts/lib.sh
   const out = {};
   try { for (const l of fs.readFileSync(f, 'utf8').split('\n')) { const m = l.match(/^\s*([A-Z0-9_]+)=(.*)$/); if (m) out[m[1]] = m[2].replace(/^['"]|['"]$/g, ''); } } catch (e) { /* none */ }
@@ -95,6 +106,10 @@ function isolationProblems(cfg = effectiveConfig()) {
   }
   if (/\b(docker|docker-compose|podman|kubectl)\b/.test(start)) out.push('START_CMD uses a container runtime: tasks must not touch Docker; start a plain local process instead');
   if (/\bPORT=\d+/.test(start) && !/\$\{?PORT/.test(start)) out.push('START_CMD hard-codes the app PORT; it must use ${PORT:-<default>}');
+  for (const m of start.matchAll(/(?:^|[\s;&(|'"])((?:[A-Z][A-Z0-9_]*_)?PORT)=(\d{2,5})\b/g)) {
+    if (m[1] === 'PORT' && !/\$\{?PORT/.test(start)) continue; // already reported above
+    out.push(`START_CMD hard-codes ${m[1]}=${m[2]}: a fixed port is shared between the task, its baseline and other programs. Use ${m[1]}=\${AIDEV_BACKEND_PORT:-${m[2]}} for the backend, \${PORT:-${m[2]}} for the frontend, \${AIDEV_DB_PORT:-${m[2]}} for the database`);
+  }
   // any other literal port in the command (--port 27555, -p 5433, host:1234) that is not an env reference
   const lit = [...start.matchAll(/(--port[= ]|-p\s+|--listen[= ]|--bind[= ][^\s:]*:|(?:127\.0\.0\.1|localhost|0\.0\.0\.0):)(\d{4,5})\b/g)].map((m) => m[2]);
   if (lit.length) out.push(`START_CMD contains literal port(s) ${[...new Set(lit)].join(', ')}: use ${'${AIDEV_DB_PORT:-...}'} for the database and ${'${PORT:-...}'} for the app`);
@@ -105,13 +120,18 @@ function isolationProblems(cfg = effectiveConfig()) {
 const testsSubdir = () => parseEnvFile(path.join(ROOT, 'config/generated.env')).TESTS_SUBDIR || 'tests';
 
 // ---------------------------------------------------------------- environment of a task (isolation)
+// A task must never reach a real database: connection settings that exist in the user's shell are removed from the task environment.
+const DB_ENV_SCRUB = /^(DATABASE_URL|DIRECT_URL|SHADOW_DATABASE_URL|TEST_DATABASE_URL|POSTGRES(QL)?_.*|PG[A-Z_]*|MONGO(DB)?_.*|REDIS_.*|MYSQL_.*|MARIADB_.*|DB_(HOST|PORT|USER|PASS|PASSWORD|NAME|URI|URL))$/;
+const usesBackend = () => /AIDEV_BACKEND_PORT/.test(effectiveConfig().START_CMD || '');
 function taskEnv(st, which = 'task') {
   const d = dirs(st); const base = which === 'baseline';
   const p = base ? st.ports.baseline : st.ports.task;
   const run = base ? d.runBase : d.run;
   const dbDir = path.join(run, 'db');
+  const clean = {}; for (const [k, v] of Object.entries(process.env)) if (!DB_ENV_SCRUB.test(k)) clean[k] = v;
   const env = {
-    ...process.env,
+    ...clean,
+    AIDEV_RUNTIME: which, AIDEV_FRONTEND_PORT: String(p.app), AIDEV_BACKEND_PORT: String(p.backend || ''),
     AIDEV_TASK_ID: st.id, AIDEV_BASE_SHA: st.baseSha || '',
     AIDEV_CODE_DIR: base ? d.base : d.code, AIDEV_RUN_DIR: run, AIDEV_LOG_DIR: base ? path.join(d.logs, 'app-baseline') : path.join(d.logs, 'app'),
     AIDEV_NO_DOTENV: '1',            // real secrets in .env are never loaded for a task
@@ -122,15 +142,22 @@ function taskEnv(st, which = 'task') {
     NODE_ENV: 'test', AIDEV_WORKERS: process.env.AIDEV_WORKERS || '1', // one Playwright worker: tests share the task's one database, so parallel workers would race
   };
   env.BASE_URL = `http://127.0.0.1:${p.app}`; // explicit: the generated.env value (a fixed port) must not win for a task
+  if (p.backend && usesBackend()) env.API_URL = `http://127.0.0.1:${p.backend}`; // tests reach the API on its own port
   return env;
 }
-function runScript(st, which, argv, logName, extra = {}) {
+// Every step has a wall-clock limit (AIDEV_STEP_TIMEOUT_S, default 30 min). `timeout` kills the whole process group, so a hung
+// test run or app start ends with exit 124 and a "step timeout" line (classified as infrastructure) instead of hanging the session.
+function runScript(st, which, argv, logName, extra = {}, opt = {}) {
   const d = dirs(st); fs.mkdirSync(d.logs, { recursive: true });
   const log = path.join(d.logs, logName);
-  const t0 = Date.now();
-  const r = cp.spawnSync(argv[0], argv.slice(1), { cwd: ROOT, env: { ...taskEnv(st, which), ...extra }, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  fs.writeFileSync(log, (r.stdout || '') + (r.stderr || ''));
-  return { cmd: argv.join(' '), exit: r.status == null ? -1 : r.status, log: path.relative(taskDir(st.id), log), ms: Date.now() - t0, out: (r.stdout || '') + (r.stderr || '') };
+  const t0 = Date.now(); const limit = opt.timeoutS || Number(process.env.AIDEV_STEP_TIMEOUT_S) || 1800;
+  const spawnOpt = { cwd: ROOT, env: { ...taskEnv(st, which), ...extra }, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 };
+  let r = cp.spawnSync('timeout', ['-k', '15', String(limit), ...argv], spawnOpt);
+  if (r.error && r.error.code === 'ENOENT') r = cp.spawnSync(argv[0], argv.slice(1), spawnOpt); // no coreutils timeout on this machine
+  let out = (r.stdout || '') + (r.stderr || '');
+  if (r.status === 124) out += `\nstep timeout: ${argv.join(' ')} timed out after ${limit}s\n`;
+  fs.writeFileSync(log, out);
+  return { cmd: argv.join(' '), exit: r.status == null ? -1 : r.status, log: path.relative(taskDir(st.id), log), ms: Date.now() - t0, out };
 }
 
 // ---------------------------------------------------------------- fingerprints
@@ -243,6 +270,8 @@ function evaluateGate(st) {
   const d = dirs(st); const full = st.mode !== 'light';
   add('spec_approved', validApproval(st, 'spec') ? 'passed' : 'not_executed', 'human approval bound to the current spec hash');
   if (full) add('plan_approved', validApproval(st, 'plan') ? 'passed' : 'not_executed', 'human approval bound to the current plan hash');
+  if (st.preflightRequired) { const pf = readJSON(path.join(d.evidence, 'preflight.json')); const pfOk = pf && pf.status === 'passed' && pf.fingerprint === preflightFingerprint(st); add('infrastructure_preflight', pfOk ? 'passed' : pf ? 'failed' : 'not_executed', pf ? (pfOk ? `database/API/frontend/isolation proven before the tests were written (${(pf.steps || []).filter((x) => x.status === 'passed').length} checks passed)` : `the preflight is ${pf.status === 'passed' ? 'stale (the runtime configuration changed since it passed)' : pf.status}`) : 'the infrastructure preflight never ran'); }
+  if (st.helpersHash) { const cur = fs.existsSync(d.code) ? helpersHashOf(d.code) : null; const ok = cur === st.helpersHash; add('helpers_integrity', ok ? 'passed' : cur ? 'failed' : 'not_executed', ok ? 'the approved test helpers (login, API, users, seed, cleanup) are unchanged' : cur ? 'an approved test helper changed after it was approved: restore it, or re-approve onboarding in a NEW task' : 'no worktree yet'); }
   const wt = fs.existsSync(path.join(d.code, '.git')) && st.baseSha;
   const headOk = wt && git(d.code, ['rev-parse', 'HEAD']) === st.baseSha;
   add('worktree_isolated', wt ? (headOk ? 'passed' : 'failed') : 'not_executed', wt ? (headOk ? 'isolated worktree on the baseline commit, nothing committed' : 'HEAD moved: something was committed in the worktree') : 'no worktree');
@@ -287,34 +316,41 @@ function testsetHashNow(st, ts) {
 
 // ---------------------------------------------------------------- commands
 const C = {};
+const X = {}; // extension points filled by scripts/aidev-infra.js (failure budget, preflight helpers)
 
 C.init = async (a) => {
   if (!fs.existsSync(path.join(PROJECT, '.git'))) fail('No project loaded in workspace/code. Run scripts/start.sh <repo> first.');
   const cur = activeState();
   if (cur && !TERMINAL.has(cur.stage)) fail(`Task ${cur.id} is still active (stage ${cur.stage}). One task at a time: finish it (aidev complete) or abort it (aidev abort).`);
   const ob = readJSON(path.join(AIDEV, 'onboarding.json'));
-  if (!ob || ob.hash !== onboardingHash()) fail('Commands discovered by onboarding are untrusted until reviewed. Run: node scripts/aidev.js onboard-review, then (in your terminal) node scripts/aidev.js approve onboarding');
-  const iso = isolationProblems(); if (iso.length) fail('The loaded project is not isolated enough for task runs:\n  - ' + iso.join('\n  - ') + `\nFix it in config/projects/${projectKey()}.env (the per-project override file wins over generated.env), review it, and approve onboarding again.`);
+  if (!ob || ob.hash !== onboardingHash()) fail(require('./aidev-classify.js').fourPart(ob ? 'The approved onboarding no longer matches the project.' : 'Onboarding has not been approved.', ob ? 'a project command, a config file or an approved test helper changed after you approved it (approvals are bound to the exact content).' : 'commands and test helpers derived from the project are untrusted until a human reviews them.', 'Review what changed, then approve it by typing the phrase in your terminal.', 'node scripts/aidev.js onboard-review   then   node scripts/aidev.js approve'));
+  const iso = isolationProblems(); if (iso.length) fail(require('./aidev-classify.js').fourPart('The loaded project is not isolated enough for task runs:\n    - ' + iso.join('\n    - '), 'its start command would share a port, database folder or container runtime with other programs or tasks.', `Fix it in config/projects/${projectKey()}.env (it wins over generated.env), review it, and approve again.`, 'node scripts/aidev.js onboard-review'));
   const title = a._.join(' ').trim(); if (!title) fail('usage: aidev init "<requirement>" [--light] [--no-ui]');
   const id = `t-${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24).replace(/^-|-$/g, '')}`;
   const st = {
     schema: 1, id, title, mode: a.light ? 'light' : 'full', noUi: !!a['no-ui'], stage: 'created', createdAt: now(), approvals: [], log: [],
-    ports: { task: { app: await freePort(34100), db: 0 }, baseline: { app: 0, db: 0 } },
-    controls: controlsManifest().hash, project: { head: git(PROJECT, ['rev-parse', 'HEAD']), branch: git(PROJECT, ['rev-parse', '--abbrev-ref', 'HEAD']) },
+    ports: { task: { app: 0, backend: 0, db: 0 }, baseline: { app: 0, backend: 0, db: 0 } }, preflightRequired: true,
+    helpersHash: helpersEngine() ? helpersHashOf() : null, controls: controlsManifest().hash, project: { head: git(PROJECT, ['rev-parse', 'HEAD']), branch: git(PROJECT, ['rev-parse', '--abbrev-ref', 'HEAD']) },
   };
-  st.ports.task.db = await freePort(st.ports.task.app + 1); st.ports.baseline.app = await freePort(st.ports.task.db + 1); st.ports.baseline.db = await freePort(st.ports.baseline.app + 1);
+  { const [a1, b1, c1, a2, b2, c2] = await allocPorts(PORT_BASE + Math.floor(Math.random() * 2000), 6); st.ports.task = { app: a1, backend: b1, db: c1 }; st.ports.baseline = { app: a2, backend: b2, db: c2 }; }
   saveState(st, { event: 'init', mode: st.mode });
   fs.writeFileSync(path.join(AIDEV, 'active'), id + '\n');
   fs.writeFileSync(art(st, 'requirement'), title + '\n');
   console.log(`task ${id} created (${st.mode}). Next: ${nextHint(st)}`);
 };
 
+// ---- project test helpers (P2): their CONTENT is part of what the human approves. A project that has not configured a database
+// engine in helpers/data.js keeps the pre-P2 hash, so earlier approvals stay valid.
+const HELPER_FILES = ['app.js', 'accounts.js', 'db.js', 'data.js', 'api.js', 'selftest.js'];
+const helpersDir = (base) => path.join(base, testsSubdir(), 'helpers');
+const helpersEngine = (base = PROJECT) => { try { const m = fs.readFileSync(path.join(helpersDir(base), 'data.js'), 'utf8').match(/\bengine['"]?:\s*['"](postgres|mongo)['"]/); return m ? m[1] : null; } catch (e) { return null; } };
+const helpersHashOf = (base = PROJECT) => sha(HELPER_FILES.map((f) => { try { return `${f}\0${fs.readFileSync(path.join(helpersDir(base), f), 'utf8')}`; } catch (e) { return `${f}\0MISSING`; } }).join('\n--\n'));
 function onboardingHash() {
   const f = ['config/generated.env', 'config/project.env'].map((p) => { try { return fs.readFileSync(path.join(ROOT, p), 'utf8'); } catch (e) { return ''; } });
   const active = parseEnvFile(path.join(ROOT, 'config/active.env'));
   const key = (active.REPO_URL || '').replace(/\.git$/, '').split(/[\/:]/).slice(-2).join('-').replace(/[^A-Za-z0-9._-]/g, '_');
   let pe = ''; try { pe = fs.readFileSync(path.join(ROOT, 'config/projects', key + '.env'), 'utf8'); } catch (e) { /* none */ }
-  return sha(f.join('\n--\n') + '\n--\n' + pe);
+  return sha(f.join('\n--\n') + '\n--\n' + pe + (helpersEngine() ? '\n--helpers--\n' + helpersHashOf() : ''));
 }
 C['onboard-review'] = () => {
   const g = parseEnvFile(path.join(ROOT, 'config/generated.env'));
@@ -322,9 +358,12 @@ C['onboard-review'] = () => {
   const g2 = effectiveConfig(); Object.assign(g, g2);
   for (const k of ['INSTALL_CMD', 'BUILD_CMD', 'START_CMD', 'UNIT_TEST_CMD', 'TEST_DATA_CLEAN_CMD', 'DB_DUMP_CMD']) if (g[k]) console.log(`  ${k}=${g[k]}`);
   const iso = isolationProblems(); if (iso.length) console.log('\nNOT task-isolated yet:\n  - ' + iso.join('\n  - '));
+  { const eng = helpersEngine(); if (eng) { const dd = helpersDir(PROJECT); console.log(`\nTest helpers (their CONTENT is part of this approval; protected from agents afterwards): engine=${eng}`); for (const f of HELPER_FILES) { let b = -1; try { b = fs.statSync(path.join(dd, f)).size; } catch (e) { /* missing */ } console.log(`  ${path.relative(ROOT, path.join(dd, f))}  ${b < 0 ? 'MISSING' : b + ' bytes'}`); } console.log(`  data definition: ${path.relative(ROOT, path.join(dd, 'data.js'))}  (read it: it states exactly which rows are seeded and what cleanup may delete)\n  They are validated against a task-owned database in preflight, never against another one.`); } else console.log('\nTest helpers: not configured (no PostgreSQL/MongoDB seed/cleanup helpers). See docs/ONBOARDING.md.'); }
+  X.showDebt && X.showDebt();
   console.log(`hash: ${onboardingHash().slice(0, 8)}\nApprove in your terminal:  node scripts/aidev.js approve onboarding`);
 };
 
+const preflightFingerprint = (st) => { const c = effectiveConfig(); return sha(JSON.stringify([st.baseSha, st.ports, c.START_CMD, c.HEALTH_PATH, c.API_HEALTH_PATH, c.INSTALL_CMD, c.INSTALL_MODE, st.helpersHash || null])); };
 function nextHint(st) {
   const s = st.stage; const L = st.mode === 'light';
   const h = {
@@ -334,6 +373,7 @@ function nextHint(st) {
     awaiting_spec_approval: 'WAIT for the human: node scripts/aidev.js approve spec',
     plan: 'planner drafts the plan -> aidev save plan, then advance',
     awaiting_plan_approval: 'WAIT for the human: node scripts/aidev.js approve plan',
+    preflight: 'node scripts/aidev.js preflight: proves database, API, frontend, ports and task/baseline isolation BEFORE any tester starts (infrastructure is fixed here, never by writing tests), then advance',
     tests: 'tester writes failing tests in the worktree, then aidev freeze-tests --expect <file>, then advance',
     baseline: 'aidev baseline-verify (independent run on the original commit)',
     implement: 'developer implements the approved plan in the worktree, then advance',
@@ -352,6 +392,7 @@ C.status = (a) => {
   if (a.json) { console.log(JSON.stringify({ active: true, id: st.id, stage: st.stage, mode: st.mode, next: nextHint(st), gate: g.ok, blocking: g.blocking, blocked: st.blocked || null, paused: st.paused || null }, null, 2)); return; }
   console.log(`task ${st.id}  [${st.mode}]  stage=${st.stage}\n  ${st.title}\n  next: ${nextHint(st)}`);
   if (st.running) console.log(`  running: ${st.running.step} (pid ${st.running.pid}, ${isAlive(st.running.pid) ? 'alive' : 'DEAD: interrupted, run: aidev resume'})`);
+  if (st.infra && st.infra.failures && st.infra.failures.length) console.log(`  infrastructure failures so far: ${st.infra.failures.length} (last: ${st.infra.failures[st.infra.failures.length - 1].code})`);
   console.log(`  completion gate: ${g.ok ? 'PASS' : 'not yet. Missing: ' + g.blocking.join(', ')}`);
 };
 
@@ -388,8 +429,9 @@ C.approve = async (a) => {
     if (!ok) process.exit(1);
     writeJSON(path.join(AIDEV, 'onboarding.json'), { hash: h, approval: tmp.approvals[0] }); console.log('onboarding commands approved'); return;
   }
+  if (kind === 'security-debt') return X.approveDebt(a);
   const st = activeState() || fail('no active task');
-  if (!['spec', 'plan', 'final'].includes(kind)) fail('usage: aidev approve onboarding|spec|plan|final');
+  if (!['spec', 'plan', 'final'].includes(kind)) fail('usage: aidev approve onboarding|spec|plan|final|security-debt');
   if (st.stage !== `awaiting_${kind}_approval`) fail(`stage is "${st.stage}", not awaiting_${kind}_approval`);
   if (kind === 'final') { const g = evaluateGate({ ...st, approvals: st.approvals }); const missing = g.blocking; if (missing.length) fail(`Mandatory checks are not satisfied: ${missing.join(', ')}. Final approval is for a verified result.`); writeReport(st); }
   const hash = kind === 'final' ? sha(fs.readFileSync(path.join(taskDir(st.id), 'report.json'))) : artHash(st, kind);
@@ -434,6 +476,7 @@ C.advance = async () => {
     research: () => readArt(st, 'research') || fail('no research saved (aidev save research)'),
     spec: () => readArt(st, 'spec') || fail('no spec saved (aidev save spec)'),
     plan: () => readArt(st, 'plan') || fail('no plan saved (aidev save plan)'),
+    preflight: () => { const pf = readJSON(path.join(d.evidence, 'preflight.json')); if (!pf || pf.status !== 'passed') fail(`the infrastructure preflight has not passed (${pf ? pf.status : 'not run'}): database, API, frontend and isolation must be proven BEFORE any tester starts. Run: node scripts/aidev.js preflight`); if (pf.fingerprint !== preflightFingerprint(st)) fail('the runtime configuration changed since the preflight passed (ports, commands or base commit): run preflight again'); },
     tests: () => { const ts = readJSON(path.join(d.task, 'testset.json')); if (!ts) fail('tests are not frozen: aidev freeze-tests --expect <file>'); if (testsetHashNow(st, ts) !== ts.hash) fail('test files changed after freezing: aidev freeze-tests again'); },
     baseline: () => { const b = readJSON(path.join(d.evidence, 'baseline.json')); const ts = readJSON(path.join(d.task, 'testset.json')); if (!b || b.verdict !== 'red_for_expected_reason' || b.testsetHash !== ts.hash) fail(`baseline not verified (${b ? b.verdict : 'not run'}). Run: aidev baseline-verify`); },
     implement: () => { const ch = changedFiles(d.code).filter((c) => !c.path.startsWith(testsSubdir() + '/')); if (!ch.length) fail('no application code changed in the worktree'); },
@@ -442,7 +485,7 @@ C.advance = async () => {
   };
   if (G[s]) await G[s]();
   // leaving 'awaiting_*' needs nothing more here (approval checked above); entering tests creates the worktree
-  if (next === 'tests') await createWorktree(st);
+  if (next === 'preflight') await createWorktree(st); // the preflight needs the worktree to install and start the app
   if (next === 'awaiting_final_approval') writeReport(st);
   st.stage = next; st.paused = null; if (st.stageBlocks) st.stageBlocks[next] = 0;
   saveState(st, { event: 'advance', from: s, to: next }); console.log(`stage: ${s} -> ${next}\nnext: ${nextHint(st)}`);
@@ -497,11 +540,12 @@ C['baseline-verify'] = (a) => {
   const st = activeState() || fail('no active task'); if (st.stage !== 'baseline') fail('baseline-verify is for the baseline stage (advance from tests first)');
   const d = dirs(st); const ts = readJSON(path.join(d.task, 'testset.json')) || fail('tests not frozen');
   if (testsetHashNow(st, ts) !== ts.hash) fail('test files differ from the frozen set; freeze again');
+  if (st.blocked) fail(`task is blocked: ${st.blocked.reason}`);
   const guard = beginRun(st, 'baseline-verify');
   try {
     // 1. a SEPARATE checkout of the original commit, so nothing the developer did can leak in
-    cleanBaseline(st);
-    git(PROJECT, ['worktree', 'add', '-q', '--detach', d.base, st.baseSha]);
+    const prep = X.prepareBaseline(st); // reuses the original-commit checkout and its packages only while provably identical
+    console.log(prep.reused ? `baseline environment reused (${prep.ms} ms): same commit, packages and configuration; tests folder and runtime state reset` : `baseline environment created (${prep.reasons[0]})`);
     const tsub = testsSubdir();
     for (const f of ts.files) { const dst = path.join(d.base, tsub, f.path); fs.mkdirSync(path.dirname(dst), { recursive: true }); fs.copyFileSync(path.join(d.code, tsub, f.path), dst); if (sha(fs.readFileSync(dst)) !== f.sha256) fail(`copy of ${f.path} differs`); }
     // 2. run exactly those tests there (existing scripts, baseline runtime namespace)
@@ -513,14 +557,25 @@ C['baseline-verify'] = (a) => {
     const j = judgeBaseline(result, ts.expectations);
     // 3. the baseline tree must still be the baseline (no one edited it while we ran)
     const clean = git(d.base, ['status', '--porcelain', '--', ':!' + tsub]).split('\n').filter((l) => l && !NOISE.test(l)).length === 0;
-    const ev = { verifiedAt: now(), baseSha: st.baseSha, testsetHash: ts.hash, command: r.cmd, exit: r.exit, log: r.log, baselineTreeUntouched: clean, ...j };
+    const ev = { verifiedAt: now(), baseEnv: { reused: prep.reused, reasons: prep.reasons, ms: prep.ms }, baseSha: st.baseSha, testsetHash: ts.hash, command: r.cmd, exit: r.exit, log: r.log, baselineTreeUntouched: clean, ...j };
     if (!clean) { ev.verdict = 'inconclusive'; ev.reasons.push('baseline checkout had unexpected changes'); }
     writeJSON(path.join(d.evidence, 'baseline.json'), ev);
     saveState(st, { event: 'baseline-verify', verdict: ev.verdict });
     console.log(`baseline: ${ev.verdict}`); ev.reasons.forEach((x) => console.log('  - ' + x));
     for (const pf of j.perFile) for (const t of pf.tests) console.log(`  ${pf.file} > ${t.title}: ${t.status}${t.class ? ' (' + t.class + ')' : ''}${t.error ? ' :: ' + t.error.slice(0, 140) : ''}`);
-    cleanBaseline(st, true);
-    if (ev.verdict !== 'red_for_expected_reason') process.exitCode = 1; else console.log('Next: advance');
+    X.stopDb(d.runBase);
+    X.keepBaseline(st);
+    if (ev.verdict === 'red_for_expected_reason') { X.roundOk(st, 'baseline'); console.log('Next: advance'); }
+    else {
+      process.exitCode = 1;
+      const appLog = (() => { try { return fs.readFileSync(path.join(d.logs, 'app-baseline', 'app.log'), 'utf8').split('\n').slice(-40).join('\n'); } catch (e) { return ''; } })();
+      const text = [ev.reasons.join('\n'), j.perFile.flatMap((pf) => pf.tests.map((t) => t.error || '')).join('\n'), r.out.split('\n').slice(-60).join('\n'), appLog].join('\n');
+      // "rejected" = the tests ran fine but do not prove the missing behaviour: that is a TEST problem, never infrastructure
+      const rejectedSig = ev.verdict === 'rejected' ? { class: 'test', code: 'baseline_rejected', hint: 'The tests ran, but they do not fail for the right reason on the original commit: the tester fixes them.', signature: 'test:baseline_rejected:' + sha(ev.reasons.map((x) => x.replace(/\d+/g, 'N')).join('|')).slice(0, 10) } : undefined;
+      const res = X.roundFailed(st, 'baseline', text, { verdict: ev.verdict, precomputed: rejectedSig });
+      ev.failureClass = res.classification; writeJSON(path.join(d.evidence, 'baseline.json'), ev);
+      X.explain(st, res, ev.verdict);
+    }
   } finally { endRun(st, guard); }
 };
 function cleanBaseline(st, keepRun) {
@@ -537,6 +592,7 @@ C.verify = () => {
   const st = activeState() || fail('no active task'); if (!['implement', 'verify'].includes(st.stage)) fail('verify runs in the implement or verify stage');
   const d = dirs(st); const ts = readJSON(path.join(d.task, 'testset.json')) || fail('tests not frozen');
   if (st.stage === 'implement') { st.stage = 'verify'; saveState(st, { event: 'advance', from: 'implement', to: 'verify' }); }
+  if (st.blocked) fail(`task is blocked: ${st.blocked.reason}`);
   const guard = beginRun(st, 'verify');
   const checks = {}; const set = (n, status, extra) => { checks[n] = { status, ...extra }; console.log(`  ${n}: ${status}${extra && extra.detail ? ' (' + extra.detail + ')' : ''}`); };
   try {
@@ -561,14 +617,17 @@ C.verify = () => {
     else if (!j2) set('browser', 'not_executed', { detail: 'no regression result' });
     else if (!e2e.length) set('browser', 'not_executed', { detail: 'no browser (e2e) test ran' });
     else set('browser', e2e.every((t) => t.status === 'passed') ? 'passed' : e2e.some((t) => t.status === 'failed') ? 'failed' : 'skipped', { detail: `${e2e.filter((t) => t.status === 'passed').length}/${e2e.length} browser tests passed`, tests: e2e.map((t) => `${t.file} > ${t.title}: ${t.status}`) });
-    runScript(st, 'task', ['scripts/app.sh', 'stop'], 'verify-stop.log');
+    runScript(st, 'task', ['scripts/app.sh', 'stop'], 'verify-stop.log'); X.stopDb(d.run);
     const ti = runScript(st, 'task', ['scripts/test-integrity.sh'], 'verify-integrity.log');
     set('test_integrity', ti.exit === 0 ? 'passed' : 'failed', { cmd: ti.cmd, exit: ti.exit, log: ti.log });
-    const sc = runScript(st, 'task', ['scripts/security-check.sh'], 'verify-security.log');
+    const sbf = X.securityBaselineFile(st); // a complete scan of the ORIGINAL commit: only NEW high/critical advisories fail this task
+    const sc = runScript(st, 'task', ['scripts/security-check.sh'], 'verify-security.log', sbf ? { AIDEV_DEP_AUDIT_BASELINE: sbf } : {});
+    const dm = /AUDIT_DEBT new=(\d+) preexisting=(\d+)/.exec(sc.out || ''); const debtN = dm ? +dm[2] : 0;
     const m = /AUDIT_SUMMARY ran=(\d+) skipped=(\d+)/.exec(sc.out || ''); const ranN = m ? +m[1] : 0, skipN = m ? +m[2] : 1;
     const waived = (st.approvals || []).some((x) => x.kind === 'waiver:security-audit' && !x.revoked);
     const incomplete = ranN === 0 || skipN > 0; // a skipped / absent dependency audit is NEVER a silent pass
-    set('security', sc.exit !== 0 ? 'failed' : incomplete ? (waived ? 'passed' : 'skipped') : 'passed', { cmd: sc.cmd, exit: sc.exit, log: sc.log, detail: incomplete ? (waived ? `dependency audit incomplete (ran ${ranN}, skipped ${skipN}) but WAIVED by a human: ${(st.approvals.find((x) => x.kind === 'waiver:security-audit') || {}).reason}` : `dependency audit incomplete (ran ${ranN}, skipped ${skipN}): fix connectivity, or a human may run: aidev waive security-audit "<reason>"`) : `dependency audit ran for ${ranN} manifest(s)` });
+    set('security', sc.exit !== 0 ? 'failed' : incomplete ? (waived ? 'passed' : 'skipped') : 'passed', { cmd: sc.cmd, exit: sc.exit, log: sc.log, detail: incomplete ? (waived ? `dependency audit incomplete (ran ${ranN}, skipped ${skipN}) but WAIVED by a human: ${(st.approvals.find((x) => x.kind === 'waiver:security-audit') || {}).reason}` : `dependency audit incomplete (ran ${ranN}, skipped ${skipN}): fix connectivity, or a human may run: aidev waive security-audit "<reason>"`) : debtN ? `no NEW advisories; ${debtN} pre-existing high/critical advisory(ies) from the original commit remain (approved security debt): this task is NOT security-clean and NOT release-ready` : `dependency audit ran for ${ranN} manifest(s)` });
+    checks.security.debt = sbf ? { preExisting: debtN, baseline: path.basename(sbf) } : null;
     // controls + protected files
     const man = controlsManifest(); const prot = changedFiles(d.code).filter((c) => PROTECTED_IN_CODE.some((rx) => rx.test(c.path)));
     set('controls_intact', man.hash === st.controls && !prot.length ? 'passed' : 'failed', { detail: man.hash !== st.controls ? 'scripts/plugin/settings changed during the task' : prot.length ? 'protected test controls changed: ' + prot.map((p) => p.path).join(', ') : 'control files unchanged' });
@@ -577,6 +636,13 @@ C.verify = () => {
     writeJSON(path.join(d.evidence, 'verify.json'), { verifiedAt: now(), fingerprint: fp1, testsetHash: ts.hash, checks });
     saveState(st, { event: 'verify', checks: Object.fromEntries(Object.entries(checks).map(([k, v]) => [k, v.status])) });
     const bad = Object.entries(checks).filter(([k, v]) => !(v.status === 'passed' || (k === 'browser' && v.status === 'not_applicable')));
+    if (bad.length) {
+      for (const [k, v] of bad) { try { const lg = v.log ? fs.readFileSync(path.join(taskDir(st.id), v.log), 'utf8').split('\n').slice(-80).join('\n') : ''; v.failureClass = classify(k === 'security' ? lg : `${v.detail || ''}\n${lg}`); } catch (e) { /* no log */ } }
+      writeJSON(path.join(d.evidence, 'verify.json'), { verifiedAt: now(), fingerprint: fp1, testsetHash: ts.hash, checks });
+      const worst = bad.map(([k, v]) => v.failureClass && { k, c: v.failureClass }).filter(Boolean);
+      const pick = worst.find((x) => x.c.class === 'infrastructure') || worst.find((x) => x.c.class !== 'security') || worst[0];
+      if (pick) { const res = X.roundFailed(st, 'verify', pick.c.signature + ':' + pick.k, { precomputed: pick.c, failed: bad.map(([k]) => k) }); X.explain(st, res, 'verify'); } else X.roundFailed(st, 'verify', bad.map(([k, v]) => k + v.status).join(','), { failed: bad.map(([k]) => k) });
+    } else X.roundOk(st, 'verify');
     console.log(bad.length ? `VERIFY FAILED: ${bad.map(([k, v]) => k + '=' + v.status).join(', ')}` : 'VERIFY PASSED. Next: advance (then the independent review)');
     if (bad.length) process.exitCode = 1;
   } finally { endRun(st, guard); }
@@ -606,8 +672,11 @@ function writeReport(st) {
   const j = { schema: 1, task: st.id, title: st.title, mode: st.mode, generatedAt: now(), baseSha: st.baseSha, branch: st.branch, fingerprint: g.fingerprint,
     approvals: (st.approvals || []).filter((a) => !a.revoked).map((a) => ({ kind: a.kind, hash: a.hash.slice(0, 12), method: a.method, at: a.at })),
     gate: { ok: g.ok, items: g.items.map(({ name, status, detail, mandatory }) => ({ name, status, mandatory, detail })) }, testset: ts && { hash: ts.hash, files: ts.files.map((f) => f.path) }, review: rv && { verdict: rv.verdict, findings: rv.findings || [] } };
+  const sec = v && v.checks && v.checks.security; const debt = sec && sec.debt ? sec.debt.preExisting : 0;
+  j.security = { clean: !debt && !!sec && sec.status === 'passed', preExisting: debt || 0, note: debt ? 'pre-existing high/critical dependency advisories remain (approved local security debt): NOT security-clean, NOT release-ready' : undefined };
   writeJSON(path.join(d.task, 'report.json'), j);
   const md = [`# Development report: ${st.title}`, '', `- task: \`${st.id}\` (${st.mode} workflow)`, `- baseline commit: \`${st.baseSha}\`  branch: \`${st.branch}\` (nothing committed, pushed or deployed)`, `- code fingerprint: \`${g.fingerprint}\``, `- **completion gate: ${g.ok ? 'ALL MANDATORY CHECKS PASSED' : 'NOT SATISFIED: ' + g.blocking.join(', ')}**`, '',
+    ...(debt ? ['> **SECURITY DEBT: this task is NOT security-clean and NOT release-ready.** ' + debt + ' pre-existing high/critical dependency advisory(ies) from the original commit remain. No new ones were introduced. Local development was allowed because a human approved the debt; staging runs its own strict checks.', ''] : []),
     '## Human approvals', ...(st.controlsAccepted || []).map((c) => `- controls accepted (${c.method}) at ${c.at}: changed control files ${c.files.join(', ')}`), ...(j.approvals.length ? j.approvals.map((a) => `- ${a.kind}: ${a.method} at ${a.at} (hash ${a.hash})${a.method === 'attested' ? ' **attested from chat, not terminal-verified**' : ''}`) : ['- none recorded']), '',
     '## Gate', '| check | status | mandatory | detail |', '|---|---|---|---|', ...g.items.map((i) => `| ${i.name} | ${i.status} | ${i.mandatory ? 'yes' : 'no'} | ${String(i.detail || '').replace(/\|/g, '/').slice(0, 140)} |`), '',
     '## Baseline (tests written first, run independently on the original commit)', b ? `- verdict: **${b.verdict}**; command: \`${b.command}\` (exit ${b.exit}); log: ${b.log}` : '- not run', ...((b && b.perFile) || []).flatMap((p) => p.tests.map((t) => `  - ${p.file} > ${t.title}: ${t.status}${t.class ? ' (' + t.class + ')' : ''} ${t.error ? ':: ' + t.error.slice(0, 160) : ''}`)), '',
@@ -681,7 +750,7 @@ C.selftest = () => { // does the project hook actually run and deny? (a broken h
 };
 
 C.block = (a) => { const st = activeState() || fail('no active task'); st.blocked = { reason: a._.join(' ') || 'unspecified', at: now(), from: st.stage }; saveState(st, { event: 'blocked', reason: st.blocked.reason }); console.log('recorded blocker; the session may stop and report it'); };
-C.unblock = () => { const st = activeState() || fail('no active task'); st.blocked = null; saveState(st, { event: 'unblocked' }); console.log('unblocked'); };
+C.unblock = () => { const st = activeState() || fail('no active task'); if (st.blocked && st.blocked.auto) { if (!process.stdin.isTTY || !process.stdout.isTTY) fail('this task was stopped AUTOMATICALLY (repeated failures). A human must look at it and run: node scripts/aidev.js unblock, in a terminal'); st.infra = null; st.rounds = null; } st.blocked = null; saveState(st, { event: 'unblocked' }); console.log('unblocked'); };
 C.pause = (a) => { const st = activeState() || fail('no active task'); st.paused = { reason: a._.join(' ') || 'waiting for the human', at: now() }; saveState(st, { event: 'paused', reason: st.paused.reason }); console.log('paused; the session may stop'); };
 C.abort = () => { const st = activeState() || fail('no active task'); st.stage = 'aborted'; saveState(st, { event: 'aborted' }); C.cleanup({ _: [] }); console.log('task aborted'); };
 
@@ -756,11 +825,17 @@ function parseArgs(argv) {
   }
   return a;
 }
+// while a task is blocked nothing may move it forward; reading, resuming, recovering and the human's unblock stay available
+const BLOCKED_REFUSES = new Set(['advance', 'save', 'freeze-tests', 'baseline-verify', 'verify', 'review-pack', 'preflight', 'quick', 'complete', 'security-baseline']);
+const BLOCKED_REFUSES_AUTO = new Set(['rework', 'reopen']); // a manual block can still be sent back by the human; an automatic one only by unblock
 async function main(argv) {
   const cmd = argv[0]; const fn = C[cmd];
   if (!fn) { console.error(`aidev commands: ${Object.keys(C).join(' ')}`); process.exit(2); }
-  try { await fn(parseArgs(argv.slice(1))); } catch (e) { if (e instanceof Fail) { console.error('aidev: ' + e.message); process.exit(1); } throw e; }
+  try { const bs = activeState(); if (bs && bs.blocked && (BLOCKED_REFUSES.has(cmd) || (bs.blocked.auto && BLOCKED_REFUSES_AUTO.has(cmd)))) fail(`task is blocked${bs.blocked.code ? ' (' + bs.blocked.code + ')' : ''}: ${bs.blocked.reason}. Report: node scripts/aidev.js blocker. A human clears it with: node scripts/aidev.js unblock (in a terminal)`); await fn(parseArgs(argv.slice(1))); } catch (e) { if (e instanceof Fail) { console.error('aidev: ' + e.message); process.exit(1); } throw e; }
 }
-module.exports = { git, fail, readJSON, writeJSON, writeAtomic, recordApproval, activeId, PROJECT, NOISE, now, exportPatch, applyPatchClean, INFRA_ERR, isolationProblems, effectiveConfig, ROOT, AIDEV, FULL, LIGHT, WORKING, WAITING, TERMINAL, stagesOf, activeState, loadState, saveState, evaluateGate, judgeBaseline, classifyFailure, treeFingerprint, controlsManifest, validApproval, taskDir, dirs, sha, nextHint, CONTROL_DIRS, CONTROL_FILES, PROTECTED_IN_CODE, testsSubdir, C, main };
+module.exports = { HELPER_FILES, helpersDir, helpersEngine, helpersHashOf, PORT_BASE, onboardingHash, X, allocPorts, portsOf, taskEnv, runScript, cleanBaseline, beginRun, endRun, isAlive, freePort, parseEnvFile, projectKey, preflightFingerprint, usesBackend, classify, OWNER, git, fail, readJSON, writeJSON, writeAtomic, recordApproval, activeId, PROJECT, NOISE, now, exportPatch, applyPatchClean, INFRA_ERR, isolationProblems, effectiveConfig, ROOT, AIDEV, FULL, LIGHT, WORKING, WAITING, TERMINAL, stagesOf, activeState, loadState, saveState, evaluateGate, judgeBaseline, classifyFailure, treeFingerprint, controlsManifest, testsetHashNow, validApproval, taskDir, dirs, sha, nextHint, CONTROL_DIRS, CONTROL_FILES, PROTECTED_IN_CODE, testsSubdir, C, main };
 require('./aidev-release.js')(module.exports);
+require('./aidev-infra.js')(module.exports);
+require('./aidev-p1.js')(module.exports);
+require('./aidev-p2.js')(module.exports);
 if (require.main === module) main(process.argv.slice(2));

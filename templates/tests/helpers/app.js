@@ -10,6 +10,7 @@ export const APP = {
     loginPath: '/api/auth/login',
     body: ({ email, password }) => ({ email, password }), // the JSON the routes expect
     token: (json) => json.token,                           // where the session token is in the answer
+    mePath: null,                                          // optional: a route only a logged-in user can read (e.g. '/api/me'); helpers-check calls it
   },
   // How the browser gets a logged-in user (used by signIn in browser tests).
   ui: {

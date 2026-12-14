@@ -42,6 +42,7 @@ module.exports = function register(core) {
       const bad = ((rep.gate && rep.gate.items) || []).filter((i) => i.mandatory && !['passed', 'not_applicable'].includes(i.status));
       if (bad.length) p.push('mandatory verification not passed: ' + bad.map((i) => `${i.name}=${i.status}`).join(', '));
       if (rep.fingerprint !== rec.fingerprint) p.push('the patch fingerprint differs from the verified code fingerprint in the report');
+      if (rep.security && rep.security.clean === false) p.push(`not security-clean: ${rep.security.preExisting} pre-existing high/critical dependency advisory(ies) remain (approved LOCAL debt). The task is not release-ready; staging runs its own strict audit`);
     }
     if (st.controls !== controlsManifest().hash) p.push('platform controls (scripts/plugin/settings) changed since this task was verified: re-verify the task under the current controls');
     return { problems: p, rec };

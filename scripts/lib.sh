@@ -23,6 +23,10 @@ load_env_file() {
     case "$line" in ''|\#*) continue ;; esac
     k="${line%%=*}"; v="${line#*=}"
     [[ "$k" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    # HYBRID: a settings file must never replace the user's own environment (a PATH= line used to wipe the real PATH).
+    # To add folders use EXTRA_PATH=/a:/b (appended, never replaces). AIDEV_PG_BIN / AIDEV_MONGO_BIN point at database tools.
+    case "$k" in PATH|HOME|SHELL|USER|IFS|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|CDPATH|LD_*|DYLD_*|NODE_OPTIONS|NODE_PATH|NPM_CONFIG_*)
+      printf '\033[1;33m!\033[0m %s: "%s=" is ignored (settings cannot replace the environment); use EXTRA_PATH=/folder1:/folder2 to add to PATH\n' "$f" "$k" >&2; continue ;; esac
     if [[ "$v" =~ ^\'(.*)\'$ ]]; then v="${BASH_REMATCH[1]}"; elif [[ "$v" =~ ^\"(.*)\"$ ]]; then v="${BASH_REMATCH[1]}"; fi
     [ -n "$v" ] || continue
     printf -v "$k" '%s' "$v"
@@ -33,7 +37,7 @@ load_env_file() {
 
 # Precedence (later wins):  config/generated.env (written by Claude's onboarding)
 #   < config/project.env (your manual overrides) < config/active.env (repo + branch) < .env (secrets) < real environment
-CONFIG_KEYS="REPO_URL BRANCH INSTALL_CMD BUILD_CMD START_CMD UNIT_TEST_CMD PORT HEALTH_PATH BASE_URL STAGING_URL LIVE_URL STAGING_API_URL LIVE_API_URL TESTS_SUBDIR SHIP_TARGET STAGING_BRANCH UPLOADS_DIR DB_DUMP_CMD BACKUP_KEEP CI_RUNTIME CI_RUNTIME_VERSION CI_SERVICES CI_APT CI_SECRETS CI_ENV TEST_DATA_CLEAN_CMD"
+CONFIG_KEYS="EXTRA_PATH API_HEALTH_PATH REPO_URL BRANCH INSTALL_CMD BUILD_CMD START_CMD UNIT_TEST_CMD PORT HEALTH_PATH BASE_URL STAGING_URL LIVE_URL STAGING_API_URL LIVE_API_URL TESTS_SUBDIR SHIP_TARGET STAGING_BRANCH UPLOADS_DIR DB_DUMP_CMD BACKUP_KEEP CI_RUNTIME CI_RUNTIME_VERSION CI_SERVICES CI_APT CI_SECRETS CI_ENV TEST_DATA_CLEAN_CMD"
 declare -A _ORIG
 for _k in $CONFIG_KEYS; do [ -n "${!_k+x}" ] && _ORIG[$_k]="${!_k}"; done
 load_env_file "$ROOT/config/generated.env"
@@ -55,6 +59,10 @@ PROJECT_ENV_FILE="config/projects/${PROJECT_KEY:-<project>}.env"
 load_env_file "$ROOT/config/active.env"
 [ -n "${AIDEV_NO_DOTENV:-}" ] || load_env_file "$ROOT/.env" export   # HYBRID: tasks never load real secrets; aidev exports synthetic values instead
 for _k in "${!_ORIG[@]}"; do printf -v "$_k" '%s' "${_ORIG[$_k]}"; done
+
+# HYBRID: find PostgreSQL / MongoDB tools that are installed but not on PATH. Only APPENDS folders; PATH is never replaced.
+source "$(dirname "${BASH_SOURCE[0]}")/tools.sh"
+aidev_extend_path
 
 PORT="${PORT:-3000}"; CONFIG_PORT="$PORT"
 # If BASE_URL is set in the settings, the port is fixed. Otherwise scripts/app.sh may have moved the app to a free port

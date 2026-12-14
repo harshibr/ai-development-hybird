@@ -57,6 +57,15 @@ function fixture({ remoteStaging = false } = {}) {
 const problems = (fx) => fx.request().problems.join(' | ');
 const tipOf = (b) => g(ORIGIN, 'rev-parse', '-q', '--verify', 'refs/heads/' + b);
 
+test('release-prep refuses a completed task that carries approved security debt: it is not security-clean, so not release-ready', () => {
+  const x = fixture(); assert.doesNotMatch(problems(x), /security-clean/, 'control: a task without debt is not refused for it');
+  const rp = path.join(x.d.task, 'report.json'); const r = JSON.parse(fs.readFileSync(rp, 'utf8')); r.security = { clean: false, preExisting: 3 }; fs.writeFileSync(rp, JSON.stringify(r));
+  x.approveFinal(); core.saveState(x.st);
+  assert.match(problems(x), /not security-clean: 3 pre-existing high\/critical dependency advisory/);
+  r.security = { clean: true, preExisting: 0 }; fs.writeFileSync(rp, JSON.stringify(r)); x.approveFinal(); core.saveState(x.st);
+  assert.doesNotMatch(problems(x), /security-clean/, 'a clean task is not refused');
+});
+
 // ---- real pseudo-terminal driver: (needle -> reply) steps
 const PY = `
 import pty, os, sys, time, select, json

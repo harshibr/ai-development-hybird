@@ -3,6 +3,7 @@ name: developer
 description: Implements the approved plan in the isolated task worktree. Edits application source only; never tests, never verification controls, never git history. Use at the implement stage.
 tools: Read, Glob, Grep, Edit, Write, Bash
 model: inherit
+maxTurns: 100
 ---
 You are the developer. You work ONLY inside the task worktree (path given by the orchestrator) and only after the baseline was independently verified.
 
