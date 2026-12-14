@@ -22,7 +22,29 @@ const have = { // same discovery the platform uses: a tool counts when the platf
   mongo: () => { const r = report(); return r.mongod !== 'MISSING' && r.mongosh !== 'MISSING'; },
 };
 
-const BACKEND = (kind) => `'use strict';
+// P2: the fixture backend also has REAL auth routes backed by the real database (users table / collection), so the generated helpers are
+// exercised end to end: register, login, an authenticated read. (Concatenated, not interpolated: it is JavaScript source for the fixture.)
+const AUTH = (kind) => `
+const DBP = process.env.DB_PORT;
+const pgq = (sql) => q(['psql', '-h', '127.0.0.1', '-p', DBP, '-d', 'fixture', '-tAc', sql]);
+const mq = (js) => q(['mongosh', '--quiet', '--port', DBP, 'fixture', '--eval', js]);
+const SAFE = /^[A-Za-z0-9.@_+!-]{1,80}$/;
+const ensure = () => ${kind === 'pg' ? "pgq('create table if not exists users (email text primary key, password text)').status === 0" : "mq('db.createCollection(\"users\")').status === 0 || mq('db.users.countDocuments({})').status === 0"};
+const has = (email, password) => ${kind === 'pg'
+    ? "pgq(\"select count(*) from users where email='\" + email + \"'\" + (password ? \" and password='\" + password + \"'\" : '')).stdout.trim() === '1'"
+    : "mq('print(db.users.countDocuments(' + JSON.stringify(password ? { email, password } : { email }) + '))').stdout.trim() === '1'"};
+const add = (email, password) => ${kind === 'pg' ? "pgq(\"insert into users values ('\" + email + \"','\" + password + \"')\").status === 0" : "mq('db.users.insertOne(' + JSON.stringify({ email, password }) + ')').status === 0"};
+const readBody = (req) => new Promise((r) => { let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { try { r(JSON.parse(b || '{}')); } catch (e) { r({}); } }); });
+const send = (res, code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+const route = async (req, res) => {
+  if (req.url === '/health') { const ok = dbOk() && ensure(); return send(res, ok ? 200 : 500, { ok }); }
+  if (req.method === 'POST' && req.url === '/api/auth/register') { const b = await readBody(req); if (!SAFE.test(b.email || '') || !SAFE.test(b.password || '')) return send(res, 400, {}); return send(res, add(b.email, b.password) ? 201 : 409, {}); }
+  if (req.method === 'POST' && req.url === '/api/auth/login') { const b = await readBody(req); if (!SAFE.test(b.email || '') || !SAFE.test(b.password || '')) return send(res, 400, {}); return has(b.email, b.password) ? send(res, 200, { token: 'tok.' + Buffer.from(b.email).toString('hex') }) : send(res, 401, {}); }
+  if (req.url === '/api/me') { const t = (req.headers.authorization || '').replace('Bearer tok.', ''); const email = Buffer.from(t, 'hex').toString(); return SAFE.test(email) && has(email) ? send(res, 200, { email }) : send(res, 401, {}); }
+  res.writeHead(200); res.end('api');
+};
+`;
+const BACKEND = (kind, auth = false) => `'use strict';
 const http = require('http'); const cp = require('child_process');
 require('tiny-dep'); // proves the nested package's dependency was installed
 const port = Number(process.env.PORT);
@@ -30,10 +52,10 @@ const q = (args) => cp.spawnSync(args[0], args.slice(1), { encoding: 'utf8', tim
 const dbOk = () => ${kind === 'pg'
     ? "q(['psql', '-h', '127.0.0.1', '-p', process.env.DB_PORT, '-d', 'fixture', '-tAc', 'select 1']).stdout.trim() === '1'"
     : "q(['mongosh', '--quiet', '--port', process.env.DB_PORT, '--eval', 'db.runCommand({ping:1}).ok']).stdout.trim() === '1'"};
-http.createServer((req, res) => {
+${auth ? AUTH(kind) + 'http.createServer((req, res) => { route(req, res).catch(() => { res.writeHead(500); res.end(); }); }).listen(port, "127.0.0.1");' : `http.createServer((req, res) => {
   if (req.url === '/health') { const ok = dbOk(); res.writeHead(ok ? 200 : 500, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok })); }
   res.writeHead(200); res.end('api');
-}).listen(port, '127.0.0.1');
+}).listen(port, '127.0.0.1');`}
 `;
 // a backend that IGNORES the platform's port and binds a fixed one (what a project with a hard-coded port does)
 const BACKEND_FIXED = `'use strict';
@@ -58,25 +80,33 @@ function startCmd(kind, variant = 'ok') {
   return DB_START[kind] + ' && ' + APPS;
 }
 
-function writeProject(dir, kind, variant = 'ok') {
+function writeProject(dir, kind, variant = 'ok', auth = false) {
   w(path.join(dir, 'vendor/tiny-dep/package.json'), '{"name":"tiny-dep","version":"1.0.0","main":"index.js"}\n');
   w(path.join(dir, 'vendor/tiny-dep/index.js'), 'module.exports = "tiny";\n');
   for (const part of ['backend', 'frontend']) {
     const delay = Number(process.env.AIDEV_FIXTURE_INSTALL_MS) || 0; // benchmark only: a synthetic install cost (real projects take far longer than this fixture)
     w(path.join(dir, part, 'package.json'), JSON.stringify({ name: part, version: '1.0.0', ...(delay ? { scripts: { postinstall: `node -e "setTimeout(()=>{},${delay})"` } } : {}), dependencies: { 'tiny-dep': 'file:../vendor/tiny-dep' } }, null, 2) + '\n');
-    w(path.join(dir, part, 'server.js'), part === 'frontend' ? FRONTEND : variant === 'fixed-backend' ? BACKEND_FIXED : BACKEND(kind));
+    w(path.join(dir, part, 'server.js'), part === 'frontend' ? FRONTEND : variant === 'fixed-backend' ? BACKEND_FIXED : BACKEND(kind, auth));
     cp.execFileSync('npm', ['install', '--package-lock-only', '--offline', '--no-audit', '--no-fund'], { cwd: path.join(dir, part), stdio: 'ignore', env: { ...process.env, PATH: `${NODE22}:${process.env.PATH}` } });
   }
   w(path.join(dir, '.gitignore'), 'node_modules\n');
 }
 
+// P2: install the real helper templates into a fixture project (as load-project.sh does) and render data.js with the real renderer
+const DATA_DEFAULT = (kind) => ({ engine: kind === 'pg' ? 'postgres' : 'mongo', database: 'fixture', collection: 'users', keyField: 'email', markers: ['aidev-%', '%@example.test'], seed: [{ email: 'aidev-seed-1@example.test', password: 'SeedOne1' }, { email: 'aidev-seed-2@example.test', password: 'SeedTwo2' }] });
+function installHelpers(project, kind, data) {
+  const src = path.join(REAL, 'templates/tests/helpers'); const dst = path.join(project, 'tests/helpers'); fs.mkdirSync(dst, { recursive: true });
+  for (const f of fs.readdirSync(src)) fs.copyFileSync(path.join(src, f), path.join(dst, f));
+  if (data) { const d = data === true ? DATA_DEFAULT(kind) : data; fs.writeFileSync(path.join(dst, 'data.js'), `export const DATA = ${JSON.stringify(d, null, 2)};\n`); fs.writeFileSync(path.join(project, 'tests/package.json'), '{"type":"module","private":true}\n'); }
+}
 // A platform root that behaves like a real one: real scripts (symlinked), a git project in workspace/code, generated.env.
 function platformRoot(kind, variant = 'ok', opts = {}) {
   const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), `aidev-p0-${kind}-`));
   const sd = path.join(ROOT, 'scripts'); fs.mkdirSync(sd);
   for (const f of fs.readdirSync(path.join(REAL, 'scripts'))) fs.symlinkSync(path.join(REAL, 'scripts', f), path.join(sd, f));
   const PROJECT = path.join(ROOT, 'workspace', 'code'); fs.mkdirSync(PROJECT, { recursive: true });
-  g(PROJECT, 'init', '-q', '-b', 'main'); writeProject(PROJECT, kind, variant);
+  g(PROJECT, 'init', '-q', '-b', 'main'); writeProject(PROJECT, kind, variant, !!opts.auth);
+  if (opts.helpers) installHelpers(PROJECT, kind, opts.helpers);
   w(path.join(PROJECT, 'tests/modules.json'), '{}\n');
   g(PROJECT, 'add', '-A'); g(PROJECT, 'commit', '-qm', 'fixture');
   const cmd = opts.startCmd || startCmd(kind, variant);
@@ -124,4 +154,4 @@ const stopAll = (F) => { // belt and braces for tests that fail half way
   try { for (const id of fs.readdirSync(path.join(F.ROOT, '.aidev/tasks'))) for (const r of ['run', 'run-baseline']) { cp.spawnSync('bash', [path.join(REAL, 'scripts/tools.sh'), 'stopdb', path.join(F.ROOT, '.aidev/tasks', id, r, 'db')]); const pf = path.join(F.ROOT, '.aidev/tasks', id, r, 'app.pid'); if (fs.existsSync(pf)) try { process.kill(-Number(fs.readFileSync(pf, 'utf8')), 'SIGTERM'); } catch (e) { /* gone */ } } } catch (e) { /* none */ }
 };
 
-module.exports = { REAL, NODE22, have, startCmd, writeProject, platformRoot, makeTask, cli, stubBin, auditJson, portListening, stopAll, w, g, which };
+module.exports = { DATA_DEFAULT, installHelpers, REAL, NODE22, have, startCmd, writeProject, platformRoot, makeTask, cli, stubBin, auditJson, portListening, stopAll, w, g, which };

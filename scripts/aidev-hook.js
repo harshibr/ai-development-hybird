@@ -16,7 +16,7 @@ const ROOT = core.ROOT;
 const roleOf = (t) => (t ? String(t).replace(/^.*:/, '') : '');
 const RO_ROLES = new Set(['researcher', 'planner', 'reviewer']);
 const AIDEV_RE = /\bscripts\/aidev\.js\s+([a-z-]+)/;
-const PROT_TOKEN = /(^|[\s'"=:;(])\.?\/?(scripts|deploy|templates|plugin|\.claude|config|docs|test|\.aidev|workspace)(\/|[\s'")]|$)|CLAUDE\.md|playwright\.config|helpers\/fixtures|(^|[\s'"/])\.github(\/|[\s'"]|$)/;
+const PROT_TOKEN = /(^|[\s'"=:;(])\.?\/?(scripts|deploy|templates|plugin|\.claude|config|docs|test|\.aidev|\.vscode|workspace)(\/|[\s'")]|$)|CLAUDE\.md|playwright\.config|helpers\/(fixtures|app|accounts|db|data|api|selftest)\b|(^|[\s'"/])\.github(\/|[\s'"]|$)/;
 const WRITE_OP = /(?:^|[^>0-9&])>>?(?!&)|\btee\b|\bsed\s+(-[a-zA-Z]*i|--in-place)|\bcp\b|\bmv\b|\brm\b|\bln\b|\bchmod\b|\bchown\b|\btruncate\b|\bdd\b|\binstall\b|\bpatch\b|\bgit\s+apply\b|\bunlink\b/;
 const GIT_READ = new Set(['status', 'diff', 'log', 'show', 'ls-files', 'rev-parse', 'blame', 'grep', 'ls-tree', 'cat-file', 'describe', 'shortlog']);
 const SCRIPT_OK = new Set(['app', 'run-tests', 'security-check', 'test-integrity', 'explore', 'doctor', 'clean-test-data']);
@@ -57,7 +57,7 @@ function decideBash(input, st) {
       const c = am[1];
       if (['approve', 'reject', 'controls-accept', 'waive', 'extend', 'unblock'].includes(c)) return deny('approvals, budget extensions and unblocking are the human\'s; agents never run aidev approve/reject/controls-accept/waive/extend/unblock');
       if (['release', 'release-report'].includes(c)) return deny('releasing and release reports use the human\'s git/GitHub login: they are run by the human in a terminal, never by an agent');
-      if (sub && !['status', 'exec', 'env', 'quick', 'usage', 'blocker'].includes(c)) return deny(`subagents may only run aidev status/exec/env/quick/usage/blocker (the orchestrating skill runs "${c}")`);
+      if (sub && !['status', 'next', 'exec', 'env', 'quick', 'usage', 'blocker'].includes(c)) return deny(`subagents may only run aidev status/next/exec/env/quick/usage/blocker (the orchestrating skill runs "${c}")`);
     }
     // writes aimed at protected locations
     const probe = seg.replace(/\d?>&\d|\d?>\s*\/dev\/null|&>\s*\/dev\/null/g, '');

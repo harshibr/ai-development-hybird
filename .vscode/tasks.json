@@ -1,0 +1,25 @@
+{
+  // Runs the EXISTING terminal commands in VS Code's integrated terminal. The approval is still typed by you:
+  // these tasks carry no phrase and no attestation, and an agent cannot edit this file during a task.
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "AIDEV: approve pending",
+      "detail": "Shows the ONE pending approval and asks you to type the exact phrase. Refuses if several are pending.",
+      "type": "shell",
+      "command": "node scripts/aidev.js approve",
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "focus": true, "panel": "dedicated", "clear": true, "showReuseMessage": false },
+      "problemMatcher": []
+    },
+    {
+      "label": "AIDEV: what is next",
+      "detail": "Shows the next required action and the exact command.",
+      "type": "shell",
+      "command": "node scripts/aidev.js next",
+      "options": { "cwd": "${workspaceFolder}" },
+      "presentation": { "reveal": "always", "focus": true, "panel": "dedicated", "clear": true, "showReuseMessage": false },
+      "problemMatcher": []
+    }
+  ]
+}

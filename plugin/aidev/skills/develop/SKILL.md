@@ -15,6 +15,7 @@ Workflows: **full** (default) or **light** (`--light`: no separate research or p
 
 ## Steps
 0. **No requirement given** (`/aidev:develop` alone): run `node scripts/aidev.js resume`, tell the user the stage and the "next:" line, and continue from there. If no task is active, ask for the requirement.
+0. When unsure what comes next, run `node scripts/aidev.js next` (read-only). Approved test helpers (`tests/helpers/{app,accounts,api,data,db,selftest}.js`) are protected: no agent edits them; if a helper is wrong, `block` with the reason and tell the human to fix it and re-approve onboarding in a new task.
 1. **Initialise** (needs an approved onboarding): `node scripts/aidev.js init [--light] [--no-ui] "<requirement>"`. Start the app later via the CLI, never with a fixed port or a real database.
 2. **Requirement analysis**: restate the requirement; if it is ambiguous in a way that changes behaviour, ask the user ONE round of questions first.
 3. **Research** (full only): spawn the `researcher` agent with the requirement and the worktree-independent project path `workspace/code`. Save its report: `node scripts/aidev.js save research <<'EOF'` ... `EOF`. Then `node scripts/aidev.js advance`.

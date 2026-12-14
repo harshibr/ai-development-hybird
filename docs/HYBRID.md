@@ -140,6 +140,23 @@ Overrides, highest precedence first, each from the environment and then from the
 
 **Faster light mode.** `aidev quick` runs only the frozen spec files in the task runtime for development iterations. It writes `evidence/quick-summary.json` marked `notVerificationEvidence`; it never satisfies a gate. `aidev verify`, the independent baseline check, regression, integrity, security, review and every approval are unchanged. Subagents may run `quick`, `usage` and `blocker`.
 
+## Approval usability and project test helpers (P2)
+
+**Approval channel spike (conclusion).** Claude Code 2.1.160 and the VS Code extension binary 2.1.345 were tested headless and interactively, in every permission mode, with hooks `ask`, `permissions.ask`, `UserPromptSubmit` and command rewriting, and with subagents. In headless runs the `ask` never prompts; interactively it does, but a model-launched child `claude -p --permission-prompt-tool <script>` answers it programmatically and the gated command runs with no human. `UserPromptSubmit` carries no human/non-human field; a rewritten command's secret reappears in hook inputs and transcripts. So terminal-typed approvals stay the only method; click-based/same-session approval is not implemented. (The VS Code chat-panel UI itself could not be exercised from this environment.)
+
+**Added.** `aidev next`; argument-less `aidev approve` (one pending: present it and require the typed phrase; none: say so; several: refuse to choose); `.vscode/tasks.json` (`AIDEV: approve pending`, `AIDEV: what is next`; protected from agents); declarative project test helpers for PostgreSQL and MongoDB (`templates/tests/helpers/{app,accounts,api,data,db,selftest}.js`, `aidev helpers-render|helpers-install|helpers-check`, `scripts/onboard-helpers.sh`); the helper content in the onboarding hash; a `helpers` preflight step; a mandatory `helpers_integrity` gate item; helper paths in `PROTECTED_IN_CODE` and the hook; classifier codes `helpers_*` and a what/why/do/command explanation for existing failure codes. Detail: `docs/ONBOARDING.md`.
+
+**Same-user trust boundary.** Everything the platform protects (state, approvals, helpers, the hook) is a file owned by the same operating-system user that runs the agents' shell. The hook refuses an agent's tool calls, and the typed phrase needs a TTY, but a determined process of that user can do what the user can. P2 does not change that and does not claim to; it narrows what an agent can do by accident or by prompt and makes every change to approved content visible (hash) and fatal to the gate.
+
+### Known P2 limitations
+- Helper validation needs the project to create its users table/collection itself (migration/start command) and, for the auth checks, the API routes configured in `helpers/app.js`; it validates login only through the API, not through the browser. A UI-only login is not validated.
+- `data.js` describes one users table/collection; other entities, multi-table seeds, fixtures with relations or password hashing seeded directly in the database are not generated. Seed rows should carry only plain required columns.
+- Only PostgreSQL and MongoDB. The ownership proof asks the live server where its data lives; a database server that cannot report that is refused, never trusted.
+- If the project's own code deviates from `${AIDEV_DB_PORT}`/`${AIDEV_DB_DIR}` in `START_CMD`, helpers refuse to run; they never fall back to a URL from the environment.
+- The helper protection regex assumes the tests folder is named `tests/` (as the existing protected paths do); the onboarding hash and gate use the configured `TESTS_SUBDIR`.
+- Projects with PostgreSQL or MongoDB executables outside PATH are found through the platform tool discovery for the app start; `db.js` looks in `AIDEV_PG_BIN`, `AIDEV_MONGO_BIN`, PATH and `/usr/lib/postgresql/*/bin` only.
+- The VS Code task and `approve` do not work without a real terminal; the VS Code chat panel was not tested as an approval channel.
+
 ### Known P0 limitations
 - Test fixtures are MERN-shaped but use plain Node HTTP (offline); real React/Express stacks are not exercised.
 - Database discovery covers PostgreSQL and MongoDB; Redis and MySQL variables are only scrubbed from the environment.

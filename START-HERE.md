@@ -83,6 +83,15 @@ node scripts/aidev.js approve onboarding      # type the phrase it asks for
 ```
 Per-project manual overrides go in `config/projects/<name>.env` (they win over the generated file; git-ignored).
 
+**Not sure what to do next? Ask the platform.**
+```bash
+node scripts/aidev.js next                    # the next required action, with the exact command
+node scripts/aidev.js approve                 # no argument: shows the ONE pending approval; you type the phrase
+```
+`approve` with no argument never chooses for you: with two approvals pending it lists both commands. In VS Code, **Terminal > Run Task > `AIDEV: approve pending`** does the same in the integrated terminal (you still type the phrase).
+
+**Database test helpers (PostgreSQL or MongoDB projects).** Onboarding also proposes how to log in, create synthetic test users, seed and clean test data (`workspace/code/tests/helpers/`). They are shown in `onboard-review`, included in the approval (any change invalidates it), validated against the task's own database in every preflight, and protected from agents. Details, safety rules and error codes: `docs/ONBOARDING.md`.
+
 Then, if the project has a file called `.env.example`, copy it to `workspace/code/.env` and fill it in. This is the project's own env (database address, secret keys).
 
 So you have **three places** for env files. Each one has its own job:

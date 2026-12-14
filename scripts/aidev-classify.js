@@ -15,6 +15,13 @@ const CLASSES = ['infrastructure', 'application', 'test', 'security', 'unknown']
 
 // Order matters: the first matching rule wins. `when` may also look at the evidence `ctx` ({ source: 'test'|'app'|'script' }).
 const RULES = [
+  // ---- project test helpers (templates/tests/helpers/selftest.js prints "HELPERS_FAIL <check>: <detail>")
+  { cls: 'infrastructure', code: 'helpers_isolation', re: /HELPERS_FAIL (db_owned|db_foreign_rejected|cleanup_refuses_unowned)\b/, hint: 'The test helpers could not PROVE the database belongs to this task, so they refuse to touch it.' },
+  { cls: 'infrastructure', code: 'helpers_config', re: /HELPERS_FAIL markers_synthetic\b|helpers: DATA\./, hint: 'helpers/data.js is not a valid, synthetic-only definition.' },
+  { cls: 'infrastructure', code: 'helpers_schema', re: /HELPERS_FAIL schema_present\b/, hint: 'The users table/collection named in helpers/data.js does not exist in the task database.' },
+  { cls: 'infrastructure', code: 'helpers_auth', re: /HELPERS_FAIL (auth_and_api|api_local_only)\b/, hint: 'Synthetic login or an authenticated request failed against the task API.' },
+  { cls: 'infrastructure', code: 'helpers_data', re: /HELPERS_FAIL (seed|cleanup_removes_only_synthetic|cleanup_idempotent|final_cleanup)\b/, hint: 'Seeding or cleaning the synthetic test data did not behave correctly.' },
+  { cls: 'infrastructure', code: 'helpers_missing', re: /helpers\/selftest\.js[\s\S]{0,80}(Cannot find|not found|ENOENT)|HELPERS_MISSING/, hint: 'The test helpers are not installed in the project.' },
   // ---- security
   { cls: 'security', code: 'advisory', re: /GHSA-[0-9a-z-]+|npm audit found|found \d+ (high|critical)|REAL FINDING|vulnerabilit(y|ies) \(|new (high|critical) advisor/i, hint: 'A dependency advisory: report it to the human; it is never waived automatically.' },
   { cls: 'security', code: 'secret', re: /possible secret in|an \.env file is tracked|SECURITY CHECK FAILED/i, hint: 'A secret or tracked .env file in the change: remove it; this is never an infrastructure problem.' },
@@ -64,4 +71,25 @@ function classify(text, ctx = {}) {
 // Where does the work go? (used in the printed "next:" lines and in the skill)
 const OWNER = { infrastructure: 'the platform/environment: fix it and re-run "node scripts/aidev.js preflight" (do NOT reopen tests or ask the developer)', application: 'the developer (or, at the baseline, the expected missing behaviour)', test: 'the tester (aidev reopen tests)', security: 'the human (dependency advisories are never waived automatically)', unknown: 'whoever reads the log first; treated like infrastructure for retry limits' };
 
-module.exports = { classify, normalize, CLASSES, OWNER, RULES };
+// What a human needs: what failed, why it most likely failed, what to do, and the exact command. Keyed by classifier code.
+const FIX = {
+  port_in_use: { what: 'A port the task needs is already taken.', why: 'Another program (or a stale runtime) listens on it, or START_CMD hard-codes a port.', todo: 'Let preflight re-allocate ports; if START_CMD hard-codes one, use ${PORT:-..} / ${AIDEV_BACKEND_PORT:-..} / ${AIDEV_DB_PORT:-..} in config/projects/<project>.env.', cmd: 'node scripts/aidev.js preflight' },
+  tool_missing: { what: 'A database program (PostgreSQL or MongoDB) was not found.', why: 'It is not installed, or installed outside PATH (for example /usr/lib/postgresql/<n>/bin).', todo: 'Install it, or point the platform at its folder with AIDEV_PG_BIN / AIDEV_MONGO_BIN (or EXTRA_PATH in config/projects/<project>.env).', cmd: 'node scripts/aidev.js tools' },
+  database: { what: 'The task database is not reachable.', why: 'It did not start (see the database log), or the app uses a fixed host/port instead of ${AIDEV_DB_PORT}.', todo: 'Read the database log under .aidev/tasks/<task>/run/db, fix START_CMD, then re-run preflight.', cmd: 'node scripts/aidev.js preflight' },
+  connection_refused: { what: 'Nothing is listening on the expected port.', why: 'The app, API or database did not start or crashed at start-up.', todo: 'Read the app log, fix the start command, and re-run preflight. Do not send this to the tester.', cmd: 'node scripts/aidev.js preflight' },
+  browser_missing: { what: 'The Playwright browser is missing.', why: 'Browsers (or their system libraries) were never installed on this machine.', todo: 'Install Chromium once; system libraries need your sudo password.', cmd: 'cd workspace/code/tests && npx playwright install chromium' },
+  node_version: { what: 'The Node.js version is too old.', why: 'Playwright and the platform need Node 20+ (22 recommended).', todo: 'Switch Node (for example nvm use 22) and run again.', cmd: 'nvm use 22' },
+  dependency_missing: { what: 'A package is not installed in the checkout.', why: 'A nested package folder (frontend/backend) was not installed.', todo: 'Install every nested package.', cmd: 'node scripts/aidev.js deps' },
+  timeout: { what: 'A step exceeded its time limit.', why: 'A hung process, a slow install, or a limit that is too small for this project.', todo: 'Check the logs; raise AIDEV_STEP_TIMEOUT_S only if the step is genuinely slow.', cmd: 'node scripts/aidev.js preflight' },
+  helpers_isolation: { what: 'The test helpers refused to use the database.', why: 'They could not prove it is this task\'s own database (wrong port/folder/runtime, or the server reports a different data folder).', todo: 'START_CMD must start the database with --port ${AIDEV_DB_PORT} and data in ${AIDEV_DB_DIR}; the helpers never use a host, URL or password from the environment.', cmd: 'node scripts/aidev.js preflight' },
+  helpers_config: { what: 'helpers/data.js is not valid.', why: 'An unsupported engine, an unsafe identifier, or a marker that could match real data.', todo: 'Correct the proposal and render it again (only PostgreSQL/MongoDB; markers only aidev-%, %@example.test, %@test.test).', cmd: 'node scripts/aidev.js helpers-render --file .aidev/onboarding/helpers-proposal.json' },
+  helpers_schema: { what: 'The users table/collection does not exist in the task database.', why: 'The app creates it only through a migration/seed that did not run, or data.js names the wrong table.', todo: 'Make START_CMD run the migrations for the task database, or fix collection in helpers/data.js, then approve again.', cmd: 'node scripts/aidev.js preflight' },
+  helpers_auth: { what: 'Synthetic login failed.', why: 'The routes in helpers/app.js (APP.api) do not match this app, or the API refused the synthetic user.', todo: 'Correct APP.api (registerPath/loginPath/body/token) in the project helpers, review and approve onboarding again.', cmd: 'node scripts/aidev.js onboard-review' },
+  helpers_data: { what: 'Seed or cleanup misbehaved.', why: 'The table has columns the seed rows do not satisfy, or cleanup did not remove only synthetic rows.', todo: 'Fix the seed rows/markers in helpers/data.js and render again.', cmd: 'node scripts/aidev.js helpers-render --file .aidev/onboarding/helpers-proposal.json' },
+  helpers_missing: { what: 'The test helpers are not installed in the project.', why: 'The project was loaded before helpers existed.', todo: 'Install the missing helper templates (nothing is overwritten) and review them.', cmd: 'node scripts/aidev.js helpers-install' },
+};
+const fixFor = (code) => FIX[code] || null;
+// four-part message: what failed, why, what to do, exact command
+const fourPart = (what, why, todo, cmd) => [`what failed: ${what}`, `likely why:  ${why}`, `what to do:  ${todo}`, ...(cmd ? [`command:     ${cmd}`] : [])].join('\n');
+
+module.exports = { fixFor, fourPart, FIX, classify, normalize, CLASSES, OWNER, RULES };

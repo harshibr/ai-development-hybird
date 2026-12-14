@@ -103,6 +103,8 @@ for attempt in 1 2 3; do
     ok "Verified: the app starts and answers."
     # HYBRID: record which dependency advisories ALREADY exist, so a task is only blamed for the ones it adds (needs the registry; failure is not fatal here)
     node "$ROOT/scripts/aidev.js" security-baseline 2>&1 | sed 's/^/     /' || warn "security baseline could not be recorded now; the preflight will try again"
+    # P2: propose the users/seed/cleanup definition for PostgreSQL or MongoDB projects (never fatal, never active until a human approves it)
+    "$ROOT/scripts/onboard-helpers.sh" || warn "test helpers could not be proposed now: see docs/ONBOARDING.md"
     ok "Onboarding done."; exit 0
   fi
   "$ROOT/scripts/app.sh" stop >/dev/null 2>&1

@@ -20,6 +20,7 @@ const { classify, OWNER } = require('./aidev-classify.js');
 const audit = require('./aidev-audit.js');
 
 module.exports = function register(core) {
+  const { fixFor, fourPart } = require('./aidev-classify.js');
   const { C, X, ROOT, PROJECT, AIDEV, fail, readJSON, writeJSON, dirs, taskDir, activeState, saveState, now, sha, effectiveConfig, taskEnv, runScript, cleanBaseline, beginRun, endRun, allocPorts, portsOf, freePort, isolationProblems, preflightFingerprint, usesBackend, recordApproval, git } = core;
 
   const num = (k, d) => { const v = Number(process.env[k]); return Number.isFinite(v) && v > 0 ? v : d; };
@@ -54,6 +55,7 @@ module.exports = function register(core) {
     const c = res.classification;
     console.log(`  failure class: ${c.class} (${c.code}), occurrence ${res.count} of ${res.limit} allowed`);
     console.log(`  ${c.hint}`);
+    { const f = fixFor(c.code); if (f) fourPart(f.what, f.why, f.todo, f.cmd).split('\n').forEach((l) => console.log('  ' + l)); }
     console.log(`  who fixes it: ${OWNER[c.class]}`);
     if (res.stop) console.log(`  >>> ${st.blocked.reason}`);
     else if (c.class === 'infrastructure') console.log('  next: node scripts/aidev.js preflight   (do not reopen tests; this is not a test problem)');
@@ -218,7 +220,9 @@ module.exports = function register(core) {
             if (!open) sub('database', 'failed', `nothing listens on the database port ${p.db}`, { class: 'infrastructure', code: 'database', text: tail(path.join(R[w].runDir, 'db', 'pg.log'), 20) });
             else {
               const pgKind = /\b(pg_ctl|postgres|initdb)\b/.test(start); const pgr = toolRep.pg_isready && toolRep.pg_isready !== 'MISSING' ? toolRep.pg_isready : null;
-              if (pgKind && pgr) { const q = cp.spawnSync(pgr, ['-q', '-h', '127.0.0.1', '-p', String(p.db)], { timeout: 10000 }); sub('database', q.status === 0 ? 'passed' : 'failed', q.status === 0 ? `PostgreSQL on port ${p.db} is ready (pg_isready)` : `port ${p.db} is open but PostgreSQL is not ready (pg_isready exit ${q.status})`, q.status === 0 ? {} : { class: 'infrastructure', code: 'database', text: tail(path.join(R[w].runDir, 'db', 'pg.log'), 20) }); }
+              if (pgKind && pgr) { // an open port is not a ready server: PostgreSQL accepts connections on its port while it is still starting or recovering (pg_isready exit 1). Poll the real readiness probe within the same readiness budget as every other wait.
+                let q = cp.spawnSync(pgr, ['-q', '-h', '127.0.0.1', '-p', String(p.db)], { timeout: 10000 }); for (const end = Date.now() + W * 1000; q.status === 1 && Date.now() < end;) { await sleep(400); q = cp.spawnSync(pgr, ['-q', '-h', '127.0.0.1', '-p', String(p.db)], { timeout: 10000 }); }
+                sub('database', q.status === 0 ? 'passed' : 'failed', q.status === 0 ? `PostgreSQL on port ${p.db} is ready (pg_isready)` : `port ${p.db} is open but PostgreSQL is still not ready after ${W}s (pg_isready exit ${q.status}: ${q.status === 1 ? 'rejecting connections, still starting up' : q.status === 2 ? 'no response' : 'check failed'})`, q.status === 0 ? {} : { class: 'infrastructure', code: 'database', text: tail(path.join(R[w].runDir, 'db', 'pg.log'), 20) }); }
               else sub('database', 'passed', `port ${p.db} accepts connections`);
             }
           } else sub('database', 'skipped', 'no database in START_CMD');
@@ -242,6 +246,7 @@ module.exports = function register(core) {
         }
         if (started.task && started.baseline) {
           const db = [d.run, d.runBase].map((x) => path.join(x, 'db')); const same = db[0] === db[1] || (needDb && portsOf(st).slice(2, 3)[0] === portsOf(st).slice(5, 6)[0]);
+          if (X.helpersStep) X.helpersStep(st, log);
           log('task_baseline_separate', same ? 'failed' : 'passed', same ? 'task and baseline would share a database' : 'task and baseline have different frontend, backend and database ports and data folders, and both ran at once', same ? { class: 'infrastructure', code: 'shared_runtime' } : {});
         }
       }

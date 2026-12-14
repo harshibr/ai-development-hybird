@@ -134,3 +134,7 @@ docs/               HYBRID.md (architecture and enforcement matrix), DEPLOYMENT-
 - Every block writes `evidence/blocker.md` (`node scripts/aidev.js blocker`). `node scripts/aidev.js usage` shows agent time, runs and tokens.
 - `node scripts/aidev.js pause`, `resume`, `snapshot` and `recover <task> --into <dir> --recovery` keep and rebuild unfinished work. Nothing is discarded.
 - `node scripts/aidev.js quick` runs only the frozen tests while developing; it is never verification. The baseline checkout and packages are reused only while provably identical (`AIDEV_BASELINE_REUSE=0` turns it off).
+
+## Approvals and project test helpers (P2)
+- `node scripts/aidev.js next` shows what is required now with the exact command; `node scripts/aidev.js approve` (no argument) presents the single pending approval and still needs the phrase typed in a terminal. VS Code tasks: `.vscode/tasks.json`.
+- For PostgreSQL/MongoDB projects onboarding generates reviewed, validated, agent-protected helpers for login, authenticated API requests, synthetic users, seed and cleanup. See `docs/ONBOARDING.md`.
